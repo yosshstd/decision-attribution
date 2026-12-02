@@ -1,0 +1,93 @@
+# Native llama-tq attribution runtime
+
+The GGUF path extends the pinned llama-tq fork
+`f572e7348edafba2df338a50e3fd8403b8855d4b` with:
+
+- an F32 input-embedding activation leaf;
+- active Decider Readout row selection;
+- mtmd Vision Projector integration and M-RoPE media positions;
+- centered squared readout energy as a ggml loss;
+- a single `ggml_build_backward_expand()` graph;
+- an Embedding Gradient readback API;
+- the `llama-attribution` CLI and persistent stdio mode.
+
+The Q4_K_M backbone remains frozen. Gated DeltaNet, full attention, MLP,
+RMSNorm, convolution, and recurrent operations use their existing
+llama-tq backward implementations.
+
+Text tokens use the GGUF embedding table. Image patches come from the F16
+Vision Projector and replace their `<|image_pad|>` rows in the same F32 input
+matrix. The VJP terminates at these projected image embeddings; pixels and the
+Vision Encoder are not differentiated.
+
+## Reproducible build
+
+```bash
+scripts/build_native.sh cpu
+scripts/build_native.sh cuda
+```
+
+The script clones llama-tq into `$DECISION_ATTRIBUTION_HOME/llama-tq` when it is absent,
+checks out the pinned commit, and applies
+`native/llama-tq-attribution.patch`.
+
+Environment overrides:
+
+```text
+LLAMA_TQ_DIR       llama-tq checkout
+LLAMA_TQ_BUILD_DIR build directory
+CUDA_HOME          CUDA toolkit root
+CUDA_HOST_CXX      GCC/G++ host compiler for CUDA
+```
+
+The CPU build disables llama-tq's extra repacked weight buffer because that
+buffer does not report support for quantized `OUT_PROD`, which is needed for
+the Embedding VJP.
+
+The GPU build keeps the expanded vocabulary Output Matrix in host memory and
+copies only the active Decider rows to the device for each graph. The model
+uses its normal Token-ID embedding path plus a zero-valued F32 gradient leaf,
+which preserves the original Forward activations exactly.
+
+## Direct test
+
+```bash
+llama-attribution \
+  -m model.gguf \
+  --mmproj mmproj.gguf \
+  --max-length 2048 \
+  -ngl 0 \
+  --prompt prompt.txt \
+  --image image.png \
+  --rows readout-vocab-rows.txt \
+  --output-on-cpu
+```
+
+`prompt.txt` must contain one `<__media__>` marker per image. The marker is
+replaced by `<|vision_start|>`, the image patch embeddings, and
+`<|vision_end|>`.
+
+The output is JSON:
+
+```json
+{
+  "token_ids": [248045, 8678, "..."],
+  "image_starts": [41],
+  "image_token_counts": [64],
+  "image_nx": [8],
+  "image_ny": [8],
+  "logits": [9.6, 14.9],
+  "importances": [0.1, 0.2],
+  "loss": 7.0,
+  "elapsed_ms": 24000.0
+}
+```
+
+## Limitations
+
+- The graph must fit in one non-causal physical batch.
+- The embedding leaf is F32; frozen backbone weights retain their GGUF
+  quantization.
+- The implementation is Qwen3.5/Decider-specific.
+- CPU backward works with raw Q4_K weights but is substantially slower than
+  CUDA.

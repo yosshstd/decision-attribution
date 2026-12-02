@@ -1,0 +1,57 @@
+[
+  {
+    "question": "main_structure",
+    "choice": "bridge",
+    "probability": 0.9957706460087481,
+    "probabilities": {
+      "bridge": 0.9957706460087481,
+      "skyscraper": 0.0035070074461170564,
+      "boat": 0.0007223465451348436
+    },
+    "tokens": 348,
+    "image_patches": 252,
+    "image_grid": {
+      "width": 21,
+      "height": 12
+    },
+    "latency_ms": 1459.267735001049,
+    "native_elapsed_ms": 1457.196,
+    "vram_mb": 5269.0
+  },
+  {
+    "question": "red_bus",
+    "choice": "true",
+    "probability": 0.8234542272713373,
+    "probabilities": {
+      "false": 0.1765457727286626,
+      "true": 0.8234542272713373
+    },
+    "tokens": 339,
+    "image_patches": 252,
+    "image_grid": {
+      "width": 21,
+      "height": 12
+    },
+    "latency_ms": 869.5495199935976,
+    "native_elapsed_ms": 867.853,
+    "vram_mb": 5249.0
+  },
+  {
+    "question": "cloudy",
+    "choice": "true",
+    "probability": 0.9966907455572104,
+    "probabilities": {
+      "false": 0.00330925444278954,
+      "true": 0.9966907455572104
+    },
+    "tokens": 333,
+    "image_patches": 252,
+    "image_grid": {
+      "width": 21,
+      "height": 12
+    },
+    "latency_ms": 818.0872119992273,
+    "native_elapsed_ms": 816.563,
+    "vram_mb": 5209.0
+  }
+]

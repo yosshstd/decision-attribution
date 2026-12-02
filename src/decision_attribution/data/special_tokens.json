@@ -1,0 +1,13 @@
+[
+  "<|vision_start|>",
+  "<|audio_start|>",
+  "<|vision_end|>",
+  "<|fim_middle|>",
+  "<|fim_suffix|>",
+  "<|audio_pad|>",
+  "<|endoftext|>",
+  "<|video_pad|>",
+  "<|image_pad|>",
+  "<|audio_end|>",
+  "<|im_end|>"
+]

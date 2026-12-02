@@ -1,0 +1,18 @@
+[
+  {
+    "id": "stolen-credentials",
+    "state": "The user accessed a production database using stolen credentials.",
+    "question": {
+      "type": "noul",
+      "instructions": "Is this a security incident?"
+    }
+  },
+  {
+    "id": "scheduled-backup",
+    "state": "A scheduled encrypted backup completed successfully without errors.",
+    "question": {
+      "type": "noul",
+      "instructions": "Is this a security incident?"
+    }
+  }
+]

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>Tower Bridge image attribution</title>
+  <style>
+    body { font-family: sans-serif; max-width: 1100px; margin: 32px auto; padding: 0 20px; }
+    table { border-collapse: collapse; width: 100%; margin: 20px 0; }
+    th, td { border: 1px solid #bbb; padding: 8px; text-align: left; }
+    figure { margin: 28px 0; }
+    img { display: block; width: 100%; border: 1px solid #aaa; border-radius: 8px; }
+    figcaption { margin-top: 8px; }
+    small { color: #555; }
+  </style>
+</head>
+<body>
+  <h1>Tower Bridge image attribution</h1>
+  <p>
+    Internet photo: “Tower Bridge 001.jpeg” by Geraldshields11,
+    <a href="https://commons.wikimedia.org/wiki/File:Tower_Bridge_001.jpeg">Wikimedia Commons</a>,
+    CC BY-SA 4.0. Downloaded without image generation and resized to 1280×720.
+  </p>
+  <table>
+    <thead><tr><th>Question</th><th>Expected</th><th>Answer</th><th>Probability</th></tr></thead>
+    <tbody>
+      <tr><td>Main structure</td><td>bridge</td><td>bridge</td><td>0.995771</td></tr>
+      <tr><td>Red bus present</td><td>true</td><td>true</td><td>0.823454</td></tr>
+      <tr><td>Cloudy sky</td><td>true</td><td>true</td><td>0.996691</td></tr>
+    </tbody>
+  </table>
+  <figure>
+    <img src="web-tower-bridge-red_bus-attribution.png" alt="Red bus attribution">
+    <figcaption><b>Red bus question.</b> The strongest patch is concentrated on the small red bus near the bottom center.</figcaption>
+  </figure>
+  <figure>
+    <img src="web-tower-bridge-cloudy-attribution.png" alt="Cloud attribution">
+    <figcaption><b>Cloud question.</b> High-contribution patches are spread over the cloudy sky.</figcaption>
+  </figure>
+  <figure>
+    <img src="web-tower-bridge-main_structure-attribution.png" alt="Main structure attribution">
+    <figcaption><b>Main structure question.</b> The map is less localized for this question and concentrates on the upper sky and bridge region.</figcaption>
+  </figure>
+  <p><small>Overlay color is linear per-image patch importance; it is local sensitivity, not a causal pixel effect.</small></p>
+</body>
+</html>

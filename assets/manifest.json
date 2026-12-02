@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "assets": [
+    {
+      "name": "model",
+      "required_for": "all inference",
+      "repo_id": "fxoz/pplx-decider-flash-v1.3-GGUF",
+      "revision": "6ff75cda62a1cbbceda5d0a24b81dab874a28b85",
+      "filename": "pplx-decider-flash-v1.3-Q4_K_M.gguf",
+      "destination": "models/pplx-decider-flash-v1.3/pplx-decider-flash-v1.3-Q4_K_M.gguf",
+      "bytes": 3816314208,
+      "sha256": "be71648b53548959a995f5a4404264d9edefeab775ff51d3b6a14b3b882c7600"
+    },
+    {
+      "name": "mmproj",
+      "required_for": "image inference",
+      "repo_id": "fxoz/pplx-decider-flash-v1.3-GGUF",
+      "revision": "6ff75cda62a1cbbceda5d0a24b81dab874a28b85",
+      "filename": "mmproj-pplx-decider-flash-v1.3-F16.gguf",
+      "destination": "models/pplx-decider-flash-v1.3/mmproj-pplx-decider-flash-v1.3-F16.gguf",
+      "bytes": 672423424,
+      "sha256": "2766d3f191527be5450d3c621121e53f7abc86597812ee08e12881f880167393"
+    },
+    {
+      "name": "tokenizer",
+      "required_for": "all inference",
+      "repo_id": "perplexity-ai/pplx-decider-flash-v1.3",
+      "revision": "d06fb3f2d97e0a52325a0d463c450cf0338f44fe",
+      "filename": "tokenizer.json",
+      "destination": "models/pplx-decider-flash-v1.3/tokenizer.json",
+      "bytes": 19989325,
+      "sha256": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523"
+    },
+    {
+      "name": "decision_config",
+      "required_for": "all inference",
+      "repo_id": "perplexity-ai/pplx-decider-flash-v1.3",
+      "revision": "d06fb3f2d97e0a52325a0d463c450cf0338f44fe",
+      "filename": "decision_config.json",
+      "destination": "models/pplx-decider-flash-v1.3/decision_config.json",
+      "bytes": 4687,
+      "sha256": "f2068e686bf676fa14374d91c5979ca56b93f2c9bdaa990d6090681edfc6eb69"
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+[project]
+name = "decision-attribution"
+version = "11.0.0"
+description = "PyTorch-free GGUF image/text and NF4 readout-energy attribution"
+readme = "README.md"
+authors = [
+    { name = "yosshstd", email = "127198171+yosshstd@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "gradio>=5.50,<7",
+    "huggingface-hub==1.31.0",
+    "numpy==2.5.3",
+    "pillow==12.3.0",
+    "tokenizers==0.23.3",
+]
+
+[project.optional-dependencies]
+legacy-nf4 = [
+    "accelerate==1.15.0",
+    "bitsandbytes==0.50.2",
+    "flash-linear-attention==0.5.2",
+    "safetensors==0.8.0",
+    "torch==2.14.0",
+    "torchvision==0.29.0",
+    "transformers==5.17.0",
+]
+
+[project.scripts]
+decision-attribution = "decision_attribution.cli:main"
+decision-attribution-ui = "decision_attribution.ui:main"
+
+[build-system]
+requires = ["uv_build>=0.13.0,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+source-include = [
+    "DESIGN.md",
+    "THIRD_PARTY_NOTICES.md",
+    "app.py",
+    "assets/**",
+    "docs/**",
+    "examples/**",
+    "native/**",
+    "notebooks/**",
+    "scripts/**",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.12",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu126" }
+torchvision = { index = "pytorch-cu126" }

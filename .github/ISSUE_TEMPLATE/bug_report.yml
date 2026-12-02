@@ -1,0 +1,36 @@
+name: Bug report
+description: Report a runtime, Colab, or visualization problem
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Remove tokens, credentials, private data, and full local paths.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What failed, and what did you expect?
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment
+      options:
+        - Google Colab T4
+        - Local NVIDIA GPU
+        - Local CPU
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command or notebook cell
+      render: shell
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output
+      render: text
