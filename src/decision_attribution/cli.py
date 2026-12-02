@@ -36,6 +36,14 @@ def _question(args: argparse.Namespace) -> dict[str, Any]:
         return json.loads(args.question_json)
     if args.instructions is None:
         raise SystemExit("provide --instructions or --question-json")
+    if args.option:
+        if args.choice:
+            raise SystemExit("use either --option or legacy --choice, not both")
+        return {
+            "type": "choice",
+            "instructions": args.instructions,
+            "criteria": args.option,
+        }
     if args.choice:
         criteria: dict[str, str] = {}
         for item in args.choice:
@@ -256,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     explain.add_argument("--question-json")
     explain.add_argument("--question-id", default="question")
     explain.add_argument("--choice", action="append", default=[])
+    explain.add_argument("--option", action="append", default=[])
     explain.add_argument("--false-label", default="No / false")
     explain.add_argument("--true-label", default="Yes / true")
     explain.add_argument("--max-length", type=int, default=2048)

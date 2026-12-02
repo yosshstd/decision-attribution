@@ -30,6 +30,7 @@ class AttributionResult:
     peak_vram_mb: float
     peak_vram_source: str
     forward_counts: dict[str, int]
+    choice_descriptions: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

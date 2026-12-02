@@ -11,7 +11,7 @@ from typing import Any
 import gradio as gr
 
 from decision_attribution.gguf_runtime import GGUFDeciderRuntime
-from decision_attribution.paths import get_paths
+from decision_attribution.paths import PROJECT_ROOT, get_paths
 from decision_attribution.result import AttributionResult
 from decision_attribution.visualization import (
     probability_html,
@@ -31,6 +31,7 @@ DEFAULT_SPECIAL_TOKENS = (
     Path(__file__).resolve().parent / "data" / "special_tokens.json"
 )
 DEFAULT_CHECKPOINT = PATHS.checkpoint
+QUESTION_TYPES = ["noul", "choice", "score"]
 
 
 class AppState:
@@ -89,27 +90,107 @@ class AppState:
         return self.runtime
 
 
-def _parse_question(kind: str, instruction: str, choices_text: str) -> dict[str, Any]:
-    if kind == "noul":
-        return {"type": "noul", "instructions": instruction}
-    criteria: dict[str, str] = {}
-    for line in choices_text.splitlines():
-        line = line.strip()
-        if not line:
+def _option_descriptions(rows: Any) -> list[str]:
+    if rows is None:
+        return []
+    if hasattr(rows, "values"):
+        rows = rows.values.tolist()
+    if isinstance(rows, str):
+        rows = rows.splitlines()
+
+    descriptions: list[str] = []
+    seen: dict[str, str] = {}
+    for row in rows:
+        if isinstance(row, str):
+            description = row.strip()
+        elif isinstance(row, (list, tuple)):
+            description = next(
+                (
+                    str(value).strip()
+                    for value in row
+                    if value is not None and str(value).strip()
+                ),
+                "",
+            )
+        else:
+            description = str(row).strip() if row is not None else ""
+        if not description:
             continue
-        if "=" not in line:
-            raise ValueError("choice lines must use LABEL=DESCRIPTION")
-        label, description = line.split("=", 1)
-        criteria[label.strip()] = description.strip()
-    if kind == "score":
+        normalized = " ".join(description.casefold().split())
+        if normalized in seen:
+            raise ValueError(f"選択肢が重複しています: {description}")
+        seen[normalized] = description
+        descriptions.append(description)
+    return descriptions
+
+
+def _parse_question(
+    kind: str,
+    instruction: str,
+    option_rows: Any,
+) -> dict[str, Any]:
+    kind = kind.lower()
+    if kind not in QUESTION_TYPES:
+        raise ValueError("質問タイプが不正です")
+    instruction = instruction.strip()
+    if not instruction:
+        raise ValueError("質問文を入力してください")
+    if kind == "noul":
         return {
-            "type": "score",
+            "type": "noul",
             "instructions": instruction,
-            "criteria": list(criteria.values()),
+            "criteria": {"false": "いいえ", "true": "はい"},
         }
-    if len(criteria) < 2:
-        raise ValueError("choice questions need at least two choices")
-    return {"type": "choice", "instructions": instruction, "criteria": criteria}
+
+    descriptions = _option_descriptions(option_rows)
+    if len(descriptions) < 2:
+        raise ValueError("選択肢を2件以上入力してください")
+    if len(descriptions) > 255:
+        raise ValueError("選択肢は255件以下にしてください")
+    return {
+        "type": kind,
+        "instructions": instruction,
+        "criteria": descriptions,
+    }
+
+
+def _question_for_backend(
+    question: dict[str, Any],
+    backend: str,
+) -> dict[str, Any]:
+    if backend != "nf4" or question["type"] != "choice":
+        return question
+    descriptions = question["criteria"]
+    if not isinstance(descriptions, list):
+        return question
+    return {
+        **question,
+        "criteria": {description: None for description in descriptions},
+    }
+
+
+def _image_paths(values: Any) -> list[Path]:
+    paths: list[Path] = []
+    for value in values or []:
+        if isinstance(value, str):
+            path = value
+        elif isinstance(value, dict):
+            path = value.get("path") or value.get("name")
+        elif isinstance(value, (list, tuple)) and value:
+            path = value[0]
+        else:
+            path = getattr(value, "name", None)
+        if path:
+            paths.append(Path(path))
+    return paths
+
+
+def _default_options(kind: str) -> str:
+    if kind == "choice":
+        return "バス\n乗用車\n自転車"
+    if kind == "score":
+        return "低い\n標準\n高い"
+    return ""
 
 
 def build_demo(state: AppState) -> gr.Blocks:
@@ -117,26 +198,26 @@ def build_demo(state: AppState) -> gr.Blocks:
         state_text: str,
         question_type: str,
         instruction: str,
-        choices_text: str,
-        image_files: list[str] | None,
+        option_rows: Any,
+        image_files: Any,
     ) -> tuple[Any, ...]:
-        question = _parse_question(question_type, instruction, choices_text)
         try:
-            image_paths = [
-                Path(value) for value in (image_files or []) if value is not None
-            ]
+            question = _parse_question(question_type, instruction, option_rows)
+            image_paths = _image_paths(image_files)
             if image_paths and state.backend != "gguf":
-                raise gr.Error("画像入力はGGUFバックエンドで使用してください。")
+                raise ValueError("画像入力はGGUFバックエンドで使用してください")
             if image_paths and not state.mmproj.is_file():
-                raise gr.Error(
+                raise ValueError(
                     "画像入力にはVision Projectorが必要です。"
-                    " scripts/fetch_decider_assets.sh --with-mmproj を実行してください。"
+                    " scripts/fetch_assets.py --component mmproj を実行してください"
                 )
             result = state.get_runtime().explain(
                 state=state_text,
-                question=question,
+                question=_question_for_backend(question, state.backend),
                 images=image_paths or None,
             )
+        except ValueError as exc:
+            raise gr.Error(str(exc)) from exc
         except Exception as exc:
             if exc.__class__.__name__ == "LengthError" or "max_length=" in str(exc):
                 raise gr.Error(
@@ -171,7 +252,7 @@ def build_demo(state: AppState) -> gr.Blocks:
         display_scope: str,
     ) -> tuple[str, str, str]:
         if not result_dict:
-            return "Run an analysis first.", "", ""
+            return "まだ推論していません。", "", ""
         result = AttributionResult(**result_dict)
         return (
             probability_html(result),
@@ -183,9 +264,56 @@ def build_demo(state: AppState) -> gr.Blocks:
             ),
         )
 
+    def configure_question(kind: str) -> tuple[Any, Any]:
+        visible = kind in {"choice", "score"}
+        if kind == "score":
+            hint = (
+                "評価段階を**低い順**に1行ずつ入力してください。"
+                "A/B/Cなどのコードは不要です。"
+            )
+        else:
+            hint = (
+                "選択肢を1行ずつ入力してください。"
+                "A/B/Cは自動で割り当てられます。空欄は無視されます。"
+            )
+        return (
+            gr.update(value=_default_options(kind), visible=visible),
+            gr.update(value=hint, visible=visible),
+        )
+
+    def load_text_example() -> tuple[Any, ...]:
+        return (
+            "山田さんは本番DBを削除した。",
+            "noul",
+            "これは重大な事故ですか？",
+            gr.update(value=[], visible=False),
+            gr.update(value="", visible=False),
+            None,
+        )
+
+    def load_image_example() -> tuple[Any, ...]:
+        image = PROJECT_ROOT / "examples" / "web-tower-bridge-red-bus.jpg"
+        return (
+            "添付写真の内容を判断してください。",
+            "choice",
+            "中心的な建造物は何ですか？",
+            gr.update(
+                value="塔のある橋\n高層ビル\n船",
+                visible=True,
+            ),
+            gr.update(
+                value=(
+                    "選択肢を1行ずつ入力してください。"
+                    "A/B/Cは自動で割り当てられます。空欄は無視されます。"
+                ),
+                visible=True,
+            ),
+            [str(image)] if image.is_file() else None,
+        )
+
     def save_json(result_dict: Any) -> str:
         if not result_dict:
-            raise ValueError("Run an analysis first")
+            raise ValueError("先に推論を実行してください")
         output_dir = PATHS.output_dir / "ui"
         output_dir.mkdir(parents=True, exist_ok=True)
         path = output_dir / f"decision-attribution-{time.time_ns()}.json"
@@ -195,61 +323,105 @@ def build_demo(state: AppState) -> gr.Blocks:
         )
         return str(path)
 
-    with gr.Blocks(title="Centered Active Readout Energy") as demo:
+    with gr.Blocks(title="Decision Attribution Explorer") as demo:
         gr.Markdown(
-            "# Centered Active Readout Energy\n"
-            "One Forward and one VJP. Token importance is Gradient x Input "
-            "for the mean-centered active Readout vector."
+            "# Decision Attribution Explorer\n"
+            "判断結果、画像の寄与領域、State内の重要トークンを一度に確認できます。"
         )
         result_state = gr.State(None)
         with gr.Row():
-            with gr.Column(scale=1):
-                state_text = gr.Textbox(
-                    label="State",
-                    lines=8,
-                    value=(
-                        "The user accessed a production database using "
-                        "stolen credentials."
-                    ),
-                )
-                instruction = gr.Textbox(
-                    label="Question",
-                    lines=3,
-                    value="Is this a security incident?",
-                )
-                question_type = gr.Dropdown(
-                    ["noul", "choice", "score"],
-                    value="noul",
-                    label="Question type",
-                )
-                choices_text = gr.Textbox(
-                    label="Choices (one LABEL=DESCRIPTION per line)",
-                    lines=4,
-                    value="false=No / false\ntrue=Yes / true",
-                )
-                image_files = gr.Gallery(
-                    label="Images (optional, multiple allowed)",
-                    sources=["upload"],
-                    type="filepath",
-                    columns=4,
-                    height=220,
-                )
-                run = gr.Button("Analyze", variant="primary")
-            with gr.Column(scale=2):
-                probability = gr.HTML(label="Decision probabilities")
-                image_attribution = gr.HTML(label="Image attribution")
-                heatmap = gr.HTML(label="Token attribution")
-        with gr.Row():
-            display_scope = gr.Dropdown(
-                ["State only", "All tokens"],
-                value="State only",
-                label="Display scope",
-            )
-            show_special = gr.Checkbox(label="Show special tokens", value=False)
-        metadata = gr.Code(label="Run metadata", language="json")
-        raw_json = gr.Code(label="Raw result JSON", language="json")
-        save = gr.Button("Save JSON")
-        download = gr.File(label="Download JSON")
+            with gr.Column(scale=5):
+                with gr.Group():
+                    gr.Markdown("### 1. 判断対象")
+                    state_text = gr.Textbox(
+                        label="State",
+                        lines=9,
+                        placeholder=(
+                            "判断対象の文章、JSON、ログなどです。"
+                            "画像だけを判断する場合は短い説明で構いません。"
+                        ),
+                        value=(
+                            "The user accessed a production database using "
+                            "stolen credentials."
+                        ),
+                    )
+                    instruction = gr.Textbox(
+                        label="Question",
+                        lines=3,
+                        value="Is this a security incident?",
+                        placeholder="モデルに判断してほしい質問を入力してください",
+                    )
+                    question_type = gr.Radio(
+                        QUESTION_TYPES,
+                        value="noul",
+                        label="Question type",
+                        info="noul = はい/いいえ、choice = 複数選択、score = 順序付き評価",
+                    )
+                    options_hint = gr.Markdown(
+                        "選択肢を1行ずつ入力してください。"
+                        "A/B/Cは自動で割り当てられます。空欄は無視されます。",
+                        visible=False,
+                    )
+                    option_rows = gr.Textbox(
+                        label="選択肢・評価段階",
+                        lines=6,
+                        value="",
+                        placeholder="バス\n乗用車\n自転車",
+                        info="1行に1項目。空欄は無視され、A/B/Cは自動で割り当てられます。",
+                        visible=False,
+                    )
+                with gr.Accordion("2. 画像を追加（任意・複数可）", open=True):
+                    image_files = gr.Gallery(
+                        label="Images",
+                        sources=["upload"],
+                        type="filepath",
+                        columns=3,
+                        height=240,
+                        allow_preview=True,
+                    )
+                    gr.Markdown(
+                        "画像はStateより前に渡されます。"
+                        "画像パッチの寄与は推論後に赤色で重ねて表示します。"
+                    )
+                with gr.Row():
+                    run = gr.Button("Analyze", variant="primary", scale=2)
+                    clear = gr.ClearButton(
+                        [
+                            state_text,
+                            instruction,
+                            option_rows,
+                            image_files,
+                        ]
+                    )
+                with gr.Row():
+                    text_example = gr.Button("日本語テキスト例")
+                    image_example = gr.Button("ネット画像例")
+
+            with gr.Column(scale=7), gr.Tabs():
+                with gr.Tab("判断"):
+                    probability = gr.HTML("まだ推論していません。")
+                with gr.Tab("画像の根拠"):
+                    image_attribution = gr.HTML(
+                        "画像を入力して推論すると、寄与の強い領域を表示します。"
+                    )
+                with gr.Tab("テキストの根拠"):
+                    with gr.Row():
+                        display_scope = gr.Dropdown(
+                            ["State only", "All tokens"],
+                            value="State only",
+                            label="Display scope",
+                        )
+                        show_special = gr.Checkbox(
+                            label="Show special tokens",
+                            value=False,
+                        )
+                    heatmap = gr.HTML("まだ推論していません。")
+                with gr.Tab("詳細・保存"):
+                    metadata = gr.Code(label="Run metadata", language="json")
+                    raw_json = gr.Code(label="Raw result JSON", language="json")
+                    with gr.Row():
+                        save = gr.Button("Save JSON")
+                        download = gr.File(label="Download JSON")
 
         run.click(
             analyze,
@@ -257,7 +429,7 @@ def build_demo(state: AppState) -> gr.Blocks:
                 state_text,
                 question_type,
                 instruction,
-                choices_text,
+                option_rows,
                 image_files,
             ],
             outputs=[
@@ -269,14 +441,52 @@ def build_demo(state: AppState) -> gr.Blocks:
                 result_state,
             ],
         )
+        question_type.change(
+            configure_question,
+            inputs=[question_type],
+            outputs=[option_rows, options_hint],
+        )
         for component in (display_scope, show_special):
             component.change(
                 restore,
                 inputs=[result_state, show_special, display_scope],
                 outputs=[probability, image_attribution, heatmap],
             )
+        text_example.click(
+            load_text_example,
+            outputs=[
+                state_text,
+                question_type,
+                instruction,
+                option_rows,
+                options_hint,
+                image_files,
+            ],
+        )
+        image_example.click(
+            load_image_example,
+            outputs=[
+                state_text,
+                question_type,
+                instruction,
+                option_rows,
+                options_hint,
+                image_files,
+            ],
+        )
         save.click(save_json, inputs=result_state, outputs=download)
-    return demo
+        clear.add(
+            [
+                probability,
+                image_attribution,
+                heatmap,
+                raw_json,
+                metadata,
+                download,
+                result_state,
+            ]
+        )
+    return demo.queue(default_concurrency_limit=1)
 
 
 def main() -> int:

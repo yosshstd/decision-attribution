@@ -134,6 +134,28 @@ def test_gguf_inference_imports_do_not_load_torch() -> None:
     not TOKENIZER.is_file() or not DECISION_CONFIG.is_file(),
     reason="pinned Decider tokenizer is not available",
 )
+def test_choice_description_list_gets_automatic_codes() -> None:
+    protocol = Protocol(
+        tokenizer_path=TOKENIZER,
+        decision_config_path=DECISION_CONFIG,
+    )
+    encoded = protocol.encode(
+        state="A red bus crosses a bridge.",
+        question={
+            "type": "choice",
+            "instructions": "What is the main vehicle?",
+            "criteria": ["bus", "car", "bicycle"],
+        },
+    )
+
+    assert encoded.choices == ("A", "B", "C")
+    assert encoded.choice_descriptions == ("bus", "car", "bicycle")
+
+
+@pytest.mark.skipif(
+    not TOKENIZER.is_file() or not DECISION_CONFIG.is_file(),
+    reason="pinned Decider tokenizer is not available",
+)
 def test_image_protocol_matches_official_reference() -> None:
     protocol = Protocol(
         tokenizer_path=TOKENIZER,

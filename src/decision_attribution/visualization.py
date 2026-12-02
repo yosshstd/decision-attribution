@@ -115,19 +115,55 @@ def render_heatmap(
 
 
 def probability_html(result: AttributionResult) -> str:
-    rows = "".join(
-        f"<tr><td>{html.escape(choice)}</td>"
-        f"<td>{logit:.6f}</td><td>{probability:.6f}</td></tr>"
-        for choice, logit, probability in zip(
+    descriptions = result.choice_descriptions or [""] * len(result.choices)
+    winner = max(range(len(result.probabilities)), key=result.probabilities.__getitem__)
+    rows = []
+    for index, (choice, description, logit, probability) in enumerate(
+        zip(
             result.choices,
+            descriptions,
             result.logits,
             result.probabilities,
             strict=True,
         )
-    )
+    ):
+        label = description or choice
+        winner_tag = " · 最も有力" if index == winner else ""
+        rows.append(
+            '<tr class="decision-row{winner}">'
+            '<td><span class="decision-code">{code}</span></td>'
+            '<td><div class="decision-label">{label}{winner_tag}</div>'
+            '<div class="decision-bar"><span style="width:{width:.2f}%"></span></div></td>'
+            "<td class='numeric'>{probability:.2%}</td>"
+            "<td class='numeric'>{logit:.4f}</td></tr>".format(
+                winner=" decision-winner" if index == winner else "",
+                code=html.escape(choice),
+                label=html.escape(str(label)),
+                winner_tag=winner_tag,
+                width=max(0.0, min(100.0, probability * 100.0)),
+                probability=probability,
+                logit=logit,
+            )
+        )
     return (
-        "<table><thead><tr><th>Choice</th><th>Raw logit</th>"
-        f"<th>Temperature probability</th></tr></thead><tbody>{rows}</tbody></table>"
+        "<style>"
+        ".decision-table{width:100%;border-collapse:separate;border-spacing:0 8px}"
+        ".decision-row td{padding:12px;background:#f7f7f8;border-top:1px solid #e5e5e7;"
+        "border-bottom:1px solid #e5e5e7}"
+        ".decision-row td:first-child{border-left:1px solid #e5e5e7;border-radius:10px 0 0 10px}"
+        ".decision-row td:last-child{border-right:1px solid #e5e5e7;border-radius:0 10px 10px 0}"
+        ".decision-winner td{background:#fff1f1;border-color:#e7b8b8}"
+        ".decision-code{display:inline-grid;place-items:center;min-width:30px;height:30px;"
+        "border-radius:8px;background:#202124;color:#fff;font-weight:700}"
+        ".decision-label{font-weight:650;margin-bottom:7px}"
+        ".decision-bar{height:7px;background:#e8e8ea;border-radius:99px;overflow:hidden}"
+        ".decision-bar span{display:block;height:100%;background:#ca2020;border-radius:99px}"
+        ".numeric{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}"
+        "</style>"
+        '<table class="decision-table"><thead><tr><th>Code</th><th>Option</th>'
+        "<th>Probability</th><th>Raw logit</th></tr></thead><tbody>"
+        + "".join(rows)
+        + "</tbody></table>"
     )
 
 

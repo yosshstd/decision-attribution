@@ -11,7 +11,7 @@ example-image terms are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTIC
 `<|fim_suffix|>` について、判断ベクトルへ寄与した入力トークンを
 **Forward 1 回 + VJP 1 回**で算出します。
 
-Version `11.0.0` の既定バックエンドは
+Version `11.1.0` の既定バックエンドは
 `fxoz/pplx-decider-flash-v1.3-GGUF` の Q4_K_M です。推論経路は
 llama-tq の C++ 実装で、PyTorch と Transformers を import しません。
 画像入力では、同じリポジトリのF16 Vision Projectorをmtmd経由で読み込みます。
@@ -196,21 +196,19 @@ Vision Projectorの出力がテキストEmbeddingと同じVJPへ入ります。
 8GB GPUでは画像トークン上限の既定値を256にしています。必要なら
 `--image-max-tokens`で変更できます。
 
-Choice と Score は `--question-json` を使えます。
+Choiceは説明文を`--option`で列挙できます。A/B/Cは自動採番されます。
 
 ```bash
 uv run decision-attribution explain \
   --state "..." \
-  --question-json '{
-    "type":"choice",
-    "instructions":"この事象は何に該当しますか？",
-    "criteria":{
-      "normal":"正常な業務操作",
-      "unauthorized":"不正なデータ操作",
-      "hardware":"ハードウェア障害"
-    }
-  }'
+  --instructions "この事象は何に該当しますか？" \
+  --option "正常な業務操作" \
+  --option "不正なデータ操作" \
+  --option "ハードウェア障害"
 ```
+
+詳細なScore指定や既存クライアントとの互換性が必要な場合は
+`--question-json`も利用できます。
 
 CPU で実行する場合:
 
@@ -238,7 +236,11 @@ uv run decision-attribution-ui
 UI は次の表示と操作を提供します。
 
 - Noul / Choice / Score
-- 複数画像のアップロード
+- 選択肢は1行に1項目を入力し、A/B/Cを自動採番
+- 空欄除外と選択肢の重複検証
+- 複数画像のアップロード、サムネイル、サンプル入力
+- 判断・画像根拠・テキスト根拠・JSONのタブ表示
+- 確率バーと最も有力な選択肢の強調
 - 選択された有効 Readout 行と温度付き確率
 - State のみ / 全 Token
 - Special Token の表示切り替え
@@ -313,7 +315,7 @@ mtmdの相対位置から構成し、系列全体を1 UBatchで処理します�
 - 3 択 Validation の確率が公式 Q4 参照値と一致
 - CPU Forward + VJP は約 24 秒
 - PyTorch / Transformers を GGUF 推論で import しない
-- Python Tests: `12 passed`、`2 optional legacy modules skipped`
+- Python Tests: `17 passed`、`2 optional legacy modules skipped`
 
 ### GPU 実測
 

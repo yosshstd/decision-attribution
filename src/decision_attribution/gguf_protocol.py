@@ -57,6 +57,7 @@ class EncodedRequest:
     choices: tuple[str, ...]
     readout_rows: tuple[int, ...]
     temperature: float
+    choice_descriptions: tuple[str, ...]
     image_paths: tuple[str, ...] = ()
     image_spans: tuple[tuple[int, int, int], ...] = ()
     image_grids: tuple[tuple[int, int], ...] = ()
@@ -71,6 +72,7 @@ class ImagePromptRequest:
     option_lines: tuple[str, ...]
     image_paths: tuple[str, ...]
     choices: tuple[str, ...]
+    choice_descriptions: tuple[str, ...]
     readout_rows: tuple[int, ...]
     temperature: float
 
@@ -89,8 +91,11 @@ def question_options(
     kind = question.get("type")
     if kind == "choice":
         criteria = question.get("criteria")
+        if isinstance(criteria, list):
+            descriptions = [describe(value) for value in criteria]
+            return list(codes[: len(descriptions)]), descriptions
         if not isinstance(criteria, dict):
-            raise ValueError("choice criteria must be an object")
+            raise ValueError("choice criteria must be an array or object")
         return list(criteria), [
             code if value is None else f"{code}: {describe(value)}"
             for code, value in criteria.items()
@@ -331,6 +336,7 @@ class Protocol:
             choices=tuple(choice_keys),
             readout_rows=self.readout_rows[: len(choice_keys)],
             temperature=self.temperature,
+            choice_descriptions=tuple(descriptions),
         )
 
     def prepare_image_request(
@@ -385,6 +391,7 @@ class Protocol:
             option_lines=option_lines,
             image_paths=image_paths,
             choices=tuple(choice_keys),
+            choice_descriptions=tuple(descriptions),
             readout_rows=self.readout_rows[: len(choice_keys)],
             temperature=self.temperature,
         )
@@ -559,6 +566,7 @@ class Protocol:
             choices=request.choices,
             readout_rows=request.readout_rows,
             temperature=request.temperature,
+            choice_descriptions=request.choice_descriptions,
             image_paths=request.image_paths,
             image_spans=tuple(image_spans),
             image_grids=grids,

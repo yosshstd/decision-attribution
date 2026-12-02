@@ -6,6 +6,7 @@ from PIL import Image
 from decision_attribution.result import AttributionResult
 from decision_attribution.visualization import (
     image_attribution_overlay,
+    probability_html,
     render_heatmap,
     render_image_heatmaps,
 )
@@ -137,3 +138,13 @@ def test_image_patch_scores_are_overlaid_on_source_image() -> None:
         rendered = render_image_heatmaps(result)
         assert "data:image/png;base64," in rendered
         assert "3 × 2 patches" in rendered
+
+
+def test_probability_html_shows_description_and_winner() -> None:
+    result = _result()
+    result.choice_descriptions = ["いいえ", "はい"]
+
+    rendered = probability_html(result)
+    assert "いいえ" in rendered
+    assert "はい" in rendered
+    assert "最も有力" in rendered

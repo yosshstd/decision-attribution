@@ -417,6 +417,7 @@ class GGUFDeciderRuntime:
             ],
             segments=[token.segment for token in encoded.tokens],
             choices=list(encoded.choices),
+            choice_descriptions=list(encoded.choice_descriptions),
             logits=logits,
             probabilities=probabilities,
             importance_metric="centered_active_readout_energy",
