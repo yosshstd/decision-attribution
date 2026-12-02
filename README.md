@@ -11,7 +11,7 @@ example-image terms are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTIC
 `<|fim_suffix|>` について、判断ベクトルへ寄与した入力トークンを
 **Forward 1 回 + VJP 1 回**で算出します。
 
-Version `11.1.0` の既定バックエンドは
+Version `11.1.1` の既定バックエンドは
 `fxoz/pplx-decider-flash-v1.3-GGUF` の Q4_K_M です。推論経路は
 llama-tq の C++ 実装で、PyTorch と Transformers を import しません。
 画像入力では、同じリポジトリのF16 Vision Projectorをmtmd経由で読み込みます。
