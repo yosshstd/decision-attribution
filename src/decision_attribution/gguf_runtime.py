@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import os
 import select
 import subprocess
 import threading
@@ -36,6 +37,7 @@ class NativeAttributionProcess:
         threads: int,
         mmproj: Path | None,
         image_max_tokens: int,
+        grad_layer: int | None,
     ) -> None:
         if not executable.is_file():
             raise FileNotFoundError(
@@ -52,6 +54,7 @@ class NativeAttributionProcess:
         self.threads = threads
         self.mmproj = mmproj
         self.image_max_tokens = image_max_tokens
+        self.grad_layer = grad_layer
         self._lock = threading.Lock()
         self._ready = threading.Event()
         self._stderr_lines: deque[str] = deque(maxlen=200)
@@ -87,6 +90,16 @@ class NativeAttributionProcess:
         if self.n_gpu_layers > 0:
             command.append("--output-on-cpu")
         command.append("--stdio")
+        environment = os.environ.copy()
+        native_library_dir = str(self.executable.resolve().parent)
+        existing_library_path = environment.get("LD_LIBRARY_PATH")
+        environment["LD_LIBRARY_PATH"] = (
+            f"{native_library_dir}:{existing_library_path}"
+            if existing_library_path
+            else native_library_dir
+        )
+        if self.grad_layer is not None:
+            environment["LLAMA_ATTRIBUTION_GRAD_LAYER"] = str(self.grad_layer)
         self._process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -94,6 +107,7 @@ class NativeAttributionProcess:
             stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
+            env=environment,
         )
         self._stderr_thread = threading.Thread(
             target=self._read_stderr,
@@ -210,7 +224,10 @@ class NativeAttributionProcess:
                 )
             payload = json.loads(response)
             if "error" in payload:
-                raise NativeRuntimeError(payload["error"])
+                detail = " | ".join(list(self._stderr_lines)[-12:])
+                raise NativeRuntimeError(
+                    f"{payload['error']}: {detail}" if detail else payload["error"]
+                )
             return payload
 
     @property
@@ -298,6 +315,7 @@ class GGUFDeciderRuntime:
         special_tokens: Path | None = None,
         mmproj: Path | None = None,
         image_max_tokens: int = 256,
+        grad_layer: int | None = None,
     ) -> None:
         self.protocol = Protocol(
             tokenizer_path=tokenizer,
@@ -314,8 +332,10 @@ class GGUFDeciderRuntime:
             threads=threads,
             mmproj=mmproj,
             image_max_tokens=image_max_tokens,
+            grad_layer=grad_layer,
         )
         self.mmproj = mmproj
+        self.grad_layer = grad_layer
 
     def explain(
         self,
@@ -347,13 +367,17 @@ class GGUFDeciderRuntime:
             )
         encode_ms = (time.perf_counter() - encode_started) * 1000
 
-        inference_started = time.perf_counter()
+        native_request_ms = 0.0
+        materialize_ms = 0.0
         if image_request is not None:
+            native_started = time.perf_counter()
             response = self.native.request_image(
                 prompt=image_request.prompt,
                 images=image_paths,
                 readout_rows=list(image_request.readout_rows),
             )
+            native_request_ms = (time.perf_counter() - native_started) * 1000
+            materialize_started = time.perf_counter()
             encoded = self.protocol.finish_image_request(
                 request=image_request,
                 image_token_counts=response["image_token_counts"],
@@ -368,16 +392,17 @@ class GGUFDeciderRuntime:
                 native_token_ids=response.get("token_ids"),
                 max_length=self.max_length,
             )
+            materialize_ms = (time.perf_counter() - materialize_started) * 1000
         else:
             assert encoded is not None
+            native_started = time.perf_counter()
             response = self.native.request(
                 tokens=encoded.input_ids,
                 marker_index=encoded.marker_index,
                 readout_rows=list(encoded.readout_rows),
             )
+            native_request_ms = (time.perf_counter() - native_started) * 1000
         assert encoded is not None
-        inference_ms = (time.perf_counter() - inference_started) * 1000
-
         logits = [float(value) for value in response["logits"]]
         importances = [float(value) for value in response["importances"]]
         temperature = encoded.temperature
@@ -398,9 +423,14 @@ class GGUFDeciderRuntime:
             peak_vram_source = (
                 "nvidia-smi current device allocation minus idle baseline"
             )
+        approximate = self.grad_layer is not None
         return AttributionResult(
             state=state,
-            method="gguf-centered-active-readout-energy",
+            method=(
+                f"gguf-centered-active-readout-energy-shallow-{self.grad_layer}"
+                if approximate
+                else "gguf-centered-active-readout-energy"
+            ),
             question_id=question_id,
             questions=[{"id": question_id, "question": question}],
             question=question,
@@ -420,7 +450,11 @@ class GGUFDeciderRuntime:
             choice_descriptions=list(encoded.choice_descriptions),
             logits=logits,
             probabilities=probabilities,
-            importance_metric="centered_active_readout_energy",
+            importance_metric=(
+                f"shallow_layer_{self.grad_layer}_gradient_times_input"
+                if approximate
+                else "centered_active_readout_energy"
+            ),
             importances=importances,
             diagnostics={
                 "backend": "llama-tq Q4_K_M",
@@ -440,17 +474,21 @@ class GGUFDeciderRuntime:
                     for width, height in encoded.image_grids
                 ],
                 "native_elapsed_ms": float(response["elapsed_ms"]),
+                "native_stage_timings": response.get("timings", {}),
                 "centered_energy_loss": float(response["loss"]),
                 "tokens": len(encoded.input_ids),
                 "marker_index": encoded.marker_index,
                 "readout_rows_active": len(encoded.readout_rows),
                 "temperature": temperature,
                 "vjp_count": 1,
+                "gradient_sink_layer": self.grad_layer,
+                "approximate": approximate,
             },
             latency_ms=latency_ms,
             stage_latency_ms={
                 "protocol_and_tokens": encode_ms,
-                "native_forward_vjp": inference_ms,
+                "native_forward_vjp": native_request_ms,
+                "result_materialize": materialize_ms,
             },
             peak_vram_mb=peak_vram_mb,
             peak_vram_source=peak_vram_source,
@@ -458,6 +496,7 @@ class GGUFDeciderRuntime:
                 "backbone_forwards": 1,
                 "vjp_count": 1,
                 "backward_passes": 1,
+                "full_backward": self.grad_layer is None,
             },
         )
 

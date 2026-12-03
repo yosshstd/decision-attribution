@@ -21,6 +21,7 @@ DEFAULT_TOKENIZER = PATHS.tokenizer
 DEFAULT_DECISION_CONFIG = PATHS.decision_config
 DEFAULT_NATIVE_BINARY = PATHS.native_binary
 DEFAULT_IMAGE_MAX_TOKENS = 256
+DEFAULT_GRAD_LAYER = 24
 DEFAULT_SPECIAL_TOKENS = (
     Path(__file__).resolve().parent / "data" / "special_tokens.json"
 )
@@ -96,6 +97,7 @@ def _status(args: argparse.Namespace) -> int:
                 "max_length": args.max_length,
                 "n_gpu_layers": args.n_gpu_layers,
                 "image_max_tokens": args.image_max_tokens,
+                "grad_layer": args.grad_layer,
                 "inference_path": (
                     "llama-tq Q4_K_M, text+image mtmd, one Forward + one VJP; "
                     "PyTorch not imported"
@@ -131,11 +133,16 @@ def _build_runtime(args: argparse.Namespace) -> Any:
         ),
         executable=_env_path("LLAMA_ATTRIBUTION_BIN", args.native_binary),
         special_tokens=_env_path("DECIDER_SPECIAL_TOKENS", args.special_tokens),
-        mmproj=mmproj if mmproj.is_file() else None,
+        mmproj=mmproj if args.image and mmproj.is_file() else None,
         max_length=args.max_length,
         n_gpu_layers=0 if args.cpu else args.n_gpu_layers,
         threads=args.threads,
         image_max_tokens=args.image_max_tokens,
+        grad_layer=(
+            args.grad_layer
+            if args.backend == "gguf" and args.grad_layer >= 0
+            else None
+        ),
     )
 
 
@@ -234,6 +241,15 @@ def _add_gguf_paths(parser: argparse.ArgumentParser) -> None:
         default=_env_path("DECIDER_SPECIAL_TOKENS", DEFAULT_SPECIAL_TOKENS),
     )
     parser.add_argument("--n-gpu-layers", type=int, default=99)
+    parser.add_argument(
+        "--grad-layer",
+        type=int,
+        default=DEFAULT_GRAD_LAYER,
+        help=(
+            "Stop the backward pass at this layer index. "
+            "Use -1 for the full input-embedding VJP."
+        ),
+    )
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument(
@@ -250,6 +266,7 @@ def main(argv: list[str] | None = None) -> int:
     status = subparsers.add_parser("status")
     status.add_argument("--max-length", type=int, default=2048)
     status.add_argument("--n-gpu-layers", type=int, default=99)
+    status.add_argument("--grad-layer", type=int, default=DEFAULT_GRAD_LAYER)
     status.add_argument(
         "--image-max-tokens",
         type=int,

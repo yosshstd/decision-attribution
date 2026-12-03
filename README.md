@@ -9,7 +9,9 @@ example-image terms are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTIC
 
 `perplexity-ai/pplx-decider-flash-v1.3` の判断マーカー
 `<|fim_suffix|>` について、判断ベクトルへ寄与した入力トークンを
-**Forward 1 回 + VJP 1 回**で算出します。
+**Forward 1 回 + VJP 1 回**で算出します。既定ではBackwardをLayer 24で
+止める軽量近似を使い、`--grad-layer -1` で入力Embeddingまでの全層VJPへ
+切り替えられます。
 
 Version `11.1.1` の既定バックエンドは
 `fxoz/pplx-decider-flash-v1.3-GGUF` の Q4_K_M です。推論経路は
@@ -26,8 +28,8 @@ z_tilde = z - mean(z)
 L = 1/2 ||z_tilde||^2
 ```
 
-入力トークンの Embedding を `e_i`、損失の Gradient を `g_i` として、
-次の値をトークン重要度にします。
+全層モードでは、入力トークンの Embedding を `e_i`、損失の Gradient を
+`g_i` として、次の値をトークン重要度にします。
 
 ```text
 g_i = ∂L / ∂e_i
@@ -40,8 +42,11 @@ R_i = ||g_i ⊙ e_i||_2
 - テキストトークンと画像パッチを同じ入力系列として分析
 - 乱数投影なし
 - 追加学習なし
-- Backward は入力 Embedding への 1 VJP
+- 既定: Layer 24までのShallow VJP、`--grad-layer -1`: EmbeddingまでのFull VJP
 - 出力は入力トークンごとの非負スカラー
+
+Shallow VJPではLayer 24のトークン位置Gradient `g_i^24` に元Embeddingを
+掛けるため、下位層の非線形な情報伝達を近似します。判断用Forwardは共通です。
 
 ## Q4_K_M と Decider Readout
 
@@ -53,8 +58,9 @@ R_i = ||g_i ⊙ e_i||_2
 
 Q4_K / Q6_K のモデル重みは凍結したままです。通常の Token-ID 経路で
 Embedding を計算し、数値ゼロの F32 加算 Leaf を入力に加えます。Forward
-値は変わらず、この Leaf への Gradient は入力 Embedding への Gradient と
-等しいため、1 回の VJP で全トークンの勾配を取得できます。
+値は変わらず、Full VJPモードではこの Leaf への Gradient が入力 Embedding
+への Gradient と等しくなります。Shallow VJPモードでは途中層をGradientの
+終端にするため、後半層の影響だけを低メモリで計算します。
 
 248,320 行の Output Matrix は CPU に保持します。Forward では現在の
 質問に必要な Decider 行だけを F32 Graph Input として GPU に送るため、
@@ -235,6 +241,7 @@ uv run decision-attribution-ui
 既定では Q4_K_M CUDA Runtime を初回推論時に起動します。
 UI は次の表示と操作を提供します。
 
+- 軽量VJPモード（Layer 28 / 24 / 16、Full VJP）。既定はLayer 24
 - Noul / Choice / Score
 - 選択肢は1行に1項目を入力し、A/B/Cを自動採番
 - 空欄除外と選択肢の重複検証
@@ -249,6 +256,14 @@ UI は次の表示と操作を提供します。
 - 画像パッチ重要度の画像単位集約
 - Segment 集計
 - JSON 保存
+
+モード変更は既存のNative workerを閉じ、次回のAnalyzeから新しいBackward
+範囲を適用します。既定を変えて起動する場合:
+
+```bash
+uv run decision-attribution-ui --grad-layer 16
+uv run decision-attribution-ui --grad-layer -1
+```
 
 CPU UI:
 
@@ -333,6 +348,44 @@ RTX 3060 Ti 8GB、Q4_K_M、Short Japanese Prompt、CUDA 12.4:
 
 純粋な Native Forward + VJP は約 `440 ms` でした。Python Tokenization と
 JSON 変換を含む UI 経路でも Warm 約 `300 ms` です。
+
+### Approximate Shallow VJP
+
+既定の CLI/UI は、Forward を全層実行し、Readout Energy から入力側への
+Backward を Layer 24 で止める近似モードを使用します。判断用の Forward は
+変更しないため、logits と probability は全層版と一致します。
+
+```text
+Full VJP:       Forward 32 layers + VJP to input embedding
+Shallow VJP:    Forward 32 layers + VJP to layer 24
+```
+
+`--grad-layer -1` を指定すると従来の入力 Embedding までの全層 VJP に戻ります。
+
+同一の日本語 Noul 入力、ウォームアップ後の 5 回平均:
+
+| Mode | Total | GPU Forward + Backward | Peak delta VRAM | Spearman vs full |
+|---|---:|---:|---:|---:|
+| Full VJP | 287.5 ms | 219.9 ms | 680 MiB | 1.000 |
+| Shallow VJP layer 24 | 168.4 ms | 109.0 ms | 未測定 | 0.631 |
+
+Shallow VJP は入力 Embedding まで正確な VJP を伝播せず、Layer 24 の
+トークン位置 Gradient に元 Embedding を掛けて重要度を近似します。
+Noul の一例では State 上位5語の集合は全層版と一致しましたが、順位は
+変化します。因果的な寄与度が必要な場合は `--grad-layer -1` を使用します。
+
+10件の人手作成キーワード監査では、意味語の上位出現率はLayer 24が
+`0.680`、Fullが`0.660`でした。一方、意味語と無関係語を全Stateトークンで
+分離するAUCはLayer 24が`0.718`、Fullが`0.759`でした。
+
+- Layer 24が直感的だった例: 日本語のセキュリティ事故、情報流出、緊急度
+- Fullが直感的だった例: 誤字、英語の契約違反、情報漏えいの因果、障害分類、否定、長文
+- 皮肉: 同程度
+- 10例の判定: Layer 24が3例、Fullが6例、同等が1例
+
+Layer 24は「読めば意味が分かる主要語」を上位に出しやすい一方、英語の
+文法関係、否定、長文の因果関係では下位層の情報が失われます。通常の
+可視化はLayer 24、根拠監査はFull VJPという使い分けを推奨します。
 
 Noul の実行例:
 

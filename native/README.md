@@ -8,6 +8,7 @@ The GGUF path extends the pinned llama-tq fork
 - mtmd Vision Projector integration and M-RoPE media positions;
 - centered squared readout energy as a ggml loss;
 - a single `ggml_build_backward_expand()` graph;
+- optional Shallow VJP that stops Backward at an intermediate transformer layer;
 - an Embedding Gradient readback API;
 - the `llama-attribution` CLI and persistent stdio mode.
 
@@ -19,6 +20,12 @@ Text tokens use the GGUF embedding table. Image patches come from the F16
 Vision Projector and replace their `<|image_pad|>` rows in the same F32 input
 matrix. The VJP terminates at these projected image embeddings; pixels and the
 Vision Encoder are not differentiated.
+
+The application default is `LLAMA_ATTRIBUTION_GRAD_LAYER=24`. In this mode
+the full Forward runs normally while Backward stops at `l_out-24`. The
+per-position gradient is combined with the original token embedding.
+`LLAMA_ATTRIBUTION_GRAD_LAYER=-1` or an unset value selects the original
+input-embedding VJP.
 
 ## Reproducible build
 
@@ -48,6 +55,11 @@ The GPU build keeps the expanded vocabulary Output Matrix in host memory and
 copies only the active Decider rows to the device for each graph. The model
 uses its normal Token-ID embedding path plus a zero-valued F32 gradient leaf,
 which preserves the original Forward activations exactly.
+
+Shallow VJP materially reduces Backward activation memory and compute time.
+It is approximate because lower transformer layers are no longer traversed
+by the Gradient. The selected layer is reported as
+`gradient_sink_layer` by the Python runtime.
 
 ## Direct test
 

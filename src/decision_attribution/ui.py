@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from decision_attribution.visualization import (
 
 DEFAULT_MAX_LENGTH = 2048
 DEFAULT_IMAGE_MAX_TOKENS = 256
+DEFAULT_GRAD_LAYER = 24
 PATHS = get_paths()
 DEFAULT_MODEL = PATHS.model
 DEFAULT_MMPROJ = PATHS.mmproj
@@ -32,6 +34,12 @@ DEFAULT_SPECIAL_TOKENS = (
 )
 DEFAULT_CHECKPOINT = PATHS.checkpoint
 QUESTION_TYPES = ["noul", "choice", "score"]
+GRADIENT_MODE_CHOICES = [
+    ("Fast — Layer 28", 28),
+    ("Recommended — Layer 24", 24),
+    ("Balanced — Layer 16", 16),
+    ("Exact — Full VJP", -1),
+]
 
 
 class AppState:
@@ -50,6 +58,7 @@ class AppState:
         n_gpu_layers: int = 99,
         threads: int = 8,
         image_max_tokens: int = DEFAULT_IMAGE_MAX_TOKENS,
+        grad_layer: int | None = DEFAULT_GRAD_LAYER,
     ) -> None:
         self.backend = backend
         self.checkpoint = checkpoint
@@ -63,31 +72,48 @@ class AppState:
         self.n_gpu_layers = n_gpu_layers
         self.threads = threads
         self.image_max_tokens = image_max_tokens
+        self.grad_layer = grad_layer
         self.runtime: Any = None
+        self._runtime_lock = threading.RLock()
 
     def get_runtime(self) -> Any:
-        if self.runtime is None:
-            if self.backend == "nf4":
-                from decision_attribution.decider import DeciderRuntime
+        with self._runtime_lock:
+            if self.runtime is None:
+                if self.backend == "nf4":
+                    from decision_attribution.decider import DeciderRuntime
 
-                self.runtime = DeciderRuntime.from_pretrained(
-                    self.checkpoint,
-                    max_length=self.max_length,
-                )
-            else:
-                self.runtime = GGUFDeciderRuntime(
-                    model=self.model,
-                    tokenizer=self.tokenizer,
-                    decision_config=self.decision_config,
-                    executable=self.native_binary,
-                    special_tokens=self.special_tokens,
-                    max_length=self.max_length,
-                    n_gpu_layers=self.n_gpu_layers,
-                    threads=self.threads,
-                    mmproj=self.mmproj if self.mmproj.is_file() else None,
-                    image_max_tokens=self.image_max_tokens,
-                )
-        return self.runtime
+                    self.runtime = DeciderRuntime.from_pretrained(
+                        self.checkpoint,
+                        max_length=self.max_length,
+                    )
+                else:
+                    self.runtime = GGUFDeciderRuntime(
+                        model=self.model,
+                        tokenizer=self.tokenizer,
+                        decision_config=self.decision_config,
+                        executable=self.native_binary,
+                        special_tokens=self.special_tokens,
+                        max_length=self.max_length,
+                        n_gpu_layers=self.n_gpu_layers,
+                        threads=self.threads,
+                        mmproj=self.mmproj if self.mmproj.is_file() else None,
+                        image_max_tokens=self.image_max_tokens,
+                        grad_layer=self.grad_layer,
+                    )
+            return self.runtime
+
+    def set_grad_layer(self, grad_layer: int | None) -> None:
+        """Select the VJP depth and restart the worker when it changes."""
+        with self._runtime_lock:
+            if self.grad_layer == grad_layer:
+                return
+            runtime = self.runtime
+            self.runtime = None
+            if runtime is not None:
+                close = getattr(runtime, "close", None)
+                if callable(close):
+                    close()
+            self.grad_layer = grad_layer
 
 
 def _option_descriptions(rows: Any) -> list[str]:
@@ -200,8 +226,12 @@ def build_demo(state: AppState) -> gr.Blocks:
         instruction: str,
         option_rows: Any,
         image_files: Any,
+        gradient_mode: int,
     ) -> tuple[Any, ...]:
         try:
+            if state.backend != "gguf" and gradient_mode >= 0:
+                raise ValueError("軽量VJPはGGUFバックエンドで使用してください")
+            state.set_grad_layer(gradient_mode if gradient_mode >= 0 else None)
             question = _parse_question(question_type, instruction, option_rows)
             image_paths = _image_paths(image_files)
             if image_paths and state.backend != "gguf":
@@ -357,6 +387,15 @@ def build_demo(state: AppState) -> gr.Blocks:
                         label="Question type",
                         info="noul = はい/いいえ、choice = 複数選択、score = 順序付き評価",
                     )
+                    gradient_mode = gr.Radio(
+                        GRADIENT_MODE_CHOICES,
+                        value=state.grad_layer if state.grad_layer is not None else -1,
+                        label="Attribution speed / fidelity",
+                        info=(
+                            "Layer 24: 高速な通常利用。Layer 16: より忠実。"
+                            " Full VJP: 従来の全層計算"
+                        ),
+                    )
                     options_hint = gr.Markdown(
                         "選択肢を1行ずつ入力してください。"
                         "A/B/Cは自動で割り当てられます。空欄は無視されます。",
@@ -431,6 +470,7 @@ def build_demo(state: AppState) -> gr.Blocks:
                 instruction,
                 option_rows,
                 image_files,
+                gradient_mode,
             ],
             outputs=[
                 probability,
@@ -513,6 +553,7 @@ def main() -> int:
     )
     parser.add_argument("--max-length", type=int, default=DEFAULT_MAX_LENGTH)
     parser.add_argument("--n-gpu-layers", type=int, default=99)
+    parser.add_argument("--grad-layer", type=int, default=DEFAULT_GRAD_LAYER)
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument(
@@ -536,6 +577,11 @@ def main() -> int:
         n_gpu_layers=0 if args.cpu else args.n_gpu_layers,
         threads=args.threads,
         image_max_tokens=args.image_max_tokens,
+        grad_layer=(
+            args.grad_layer
+            if args.backend == "gguf" and args.grad_layer >= 0
+            else None
+        ),
     )
     build_demo(state).launch(
         server_name=args.host,

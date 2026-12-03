@@ -24,10 +24,10 @@ index 0000000..2f38ee8
 +target_compile_features(${TARGET} PRIVATE cxx_std_17)
 diff --git a/examples/attribution/attribution.cpp b/examples/attribution/attribution.cpp
 new file mode 100644
-index 0000000..ad45cfc
+index 0000000..18fced8
 --- /dev/null
 +++ b/examples/attribution/attribution.cpp
-@@ -0,0 +1,592 @@
+@@ -0,0 +1,659 @@
 +#include "ggml-backend.h"
 +#include "ggml.h"
 +#include "llama.h"
@@ -144,11 +144,44 @@ index 0000000..ad45cfc
 +           req.marker >= 0 && req.marker < (int32_t) req.tokens.size();
 +}
 +
++struct profile_timings {
++    double image_load_ms = 0.0;
++    double tokenize_ms = 0.0;
++    double vision_encode_ms = 0.0;
++    double flat_setup_ms = 0.0;
++    double context_create_ms = 0.0;
++    double attribution_eval_ms = 0.0;
++    llama_attribution_timings attribution = {};
++};
++
++static void print_profile_timings(const profile_timings & timings) {
++    const auto & inner = timings.attribution;
++    std::cout << ",\"timings\":{"
++              << "\"image_load_ms\":" << timings.image_load_ms
++              << ",\"tokenize_ms\":" << timings.tokenize_ms
++              << ",\"vision_encode_ms\":" << timings.vision_encode_ms
++              << ",\"flat_setup_ms\":" << timings.flat_setup_ms
++              << ",\"context_create_ms\":" << timings.context_create_ms
++              << ",\"attribution_eval_ms\":" << timings.attribution_eval_ms
++              << ",\"readout_rows_ms\":" << inner.readout_rows_ms
++              << ",\"embedding_materialize_ms\":" << inner.embedding_materialize_ms
++              << ",\"memory_init_ms\":" << inner.memory_init_ms
++              << ",\"forward_graph_ms\":" << inner.forward_graph_ms
++              << ",\"backward_graph_ms\":" << inner.backward_graph_ms
++              << ",\"scheduler_alloc_ms\":" << inner.scheduler_alloc_ms
++              << ",\"input_stage_ms\":" << inner.input_stage_ms
++              << ",\"compute_ms\":" << inner.compute_ms
++              << ",\"readback_ms\":" << inner.readback_ms
++              << ",\"attribution_total_ms\":" << inner.total_ms
++              << '}';
++}
++
 +static void print_json(
 +        const std::vector<float> & logits,
 +        const std::vector<float> & importances,
 +        float loss,
-+        double elapsed_ms) {
++        double elapsed_ms,
++        const profile_timings & timings) {
 +    std::cout << std::setprecision(9) << "{\"logits\":[";
 +    for (size_t i = 0; i < logits.size(); ++i) {
 +        if (i) std::cout << ',';
@@ -159,7 +192,9 @@ index 0000000..ad45cfc
 +        if (i) std::cout << ',';
 +        std::cout << importances[i];
 +    }
-+    std::cout << "],\"loss\":" << loss << ",\"elapsed_ms\":" << elapsed_ms << "}\n";
++    std::cout << "],\"loss\":" << loss << ",\"elapsed_ms\":" << elapsed_ms;
++    print_profile_timings(timings);
++    std::cout << "}\n";
 +}
 +
 +static void print_media_json(
@@ -171,7 +206,8 @@ index 0000000..ad45cfc
 +        const std::vector<float> & logits,
 +        const std::vector<float> & importances,
 +        float loss,
-+        double elapsed_ms) {
++        double elapsed_ms,
++        const profile_timings & timings) {
 +    std::cout << std::setprecision(9) << "{\"token_ids\":[";
 +    for (size_t i = 0; i < tokens.size(); ++i) {
 +        if (i) std::cout << ',';
@@ -207,7 +243,9 @@ index 0000000..ad45cfc
 +        if (i) std::cout << ',';
 +        std::cout << importances[i];
 +    }
-+    std::cout << "],\"loss\":" << loss << ",\"elapsed_ms\":" << elapsed_ms << "}\n";
++    std::cout << "],\"loss\":" << loss << ",\"elapsed_ms\":" << elapsed_ms;
++    print_profile_timings(timings);
++    std::cout << "}\n";
 +}
 +
 +static void usage(const char * argv0) {
@@ -375,7 +413,8 @@ index 0000000..ad45cfc
 +        load_ms, max_length, ngl);
 +
 +    llama_context * ctx = nullptr;
-+    auto ensure_context = [&](size_t n_tokens) -> bool {
++    auto ensure_context = [&](size_t n_tokens, double & context_create_ms) -> bool {
++        const int64_t context_start = ggml_time_us();
 +        if (n_tokens > max_length) {
 +            std::fprintf(stderr, "request has %zu tokens, over %u\n", n_tokens, max_length);
 +            return false;
@@ -406,6 +445,7 @@ index 0000000..ad45cfc
 +            std::fprintf(stderr, "Failed to create context for %u tokens\n", capacity);
 +            return false;
 +        }
++        context_create_ms = (ggml_time_us() - context_start) / 1000.0;
 +        return true;
 +    };
 +
@@ -415,6 +455,8 @@ index 0000000..ad45cfc
 +            return 1;
 +        }
 +        const int64_t start = ggml_time_us();
++        profile_timings timings;
++        const int64_t image_load_start = ggml_time_us();
 +        mtmd::bitmaps bitmaps;
 +        for (const auto & path : req.images) {
 +            bitmaps.entries.emplace_back(
@@ -424,6 +466,7 @@ index 0000000..ad45cfc
 +                return 1;
 +            }
 +        }
++        timings.image_load_ms = (ggml_time_us() - image_load_start) / 1000.0;
 +        auto bitmap_pointers = bitmaps.c_ptr();
 +        mtmd::input_chunks chunks(mtmd_input_chunks_init());
 +        mtmd_input_text input = {
@@ -432,12 +475,14 @@ index 0000000..ad45cfc
 +            /*.add_special   =*/ false,
 +            /*.parse_special =*/ true,
 +        };
++        const int64_t tokenize_start = ggml_time_us();
 +        const int32_t tokenize_result = mtmd_tokenize(
 +            vision,
 +            chunks.ptr.get(),
 +            &input,
 +            bitmap_pointers.data(),
 +            bitmap_pointers.size());
++        timings.tokenize_ms = (ggml_time_us() - tokenize_start) / 1000.0;
 +        if (tokenize_result != 0) {
 +            std::fprintf(stderr, "mtmd_tokenize failed rc=%d\n", tokenize_result);
 +            return 1;
@@ -470,6 +515,7 @@ index 0000000..ad45cfc
 +        std::vector<int32_t> image_ny;
 +        llama_pos n_past = 0;
 +
++        const int64_t flat_setup_start = ggml_time_us();
 +        for (size_t index = 0; index < chunks.size(); ++index) {
 +            const mtmd_input_chunk * chunk = chunks[index];
 +            const auto type = mtmd_input_chunk_get_type(chunk);
@@ -488,10 +534,13 @@ index 0000000..ad45cfc
 +                    ++n_past;
 +                }
 +            } else if (type == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
++                const int64_t vision_start = ggml_time_us();
 +                if (mtmd_encode_chunk(vision, chunk) != 0) {
 +                    std::fprintf(stderr, "Vision encoding failed\n");
 +                    return 1;
 +                }
++                timings.vision_encode_ms +=
++                    (ggml_time_us() - vision_start) / 1000.0;
 +                const auto image = mtmd_input_chunk_get_tokens_image(chunk);
 +                const size_t count = mtmd_image_tokens_get_n_tokens(image);
 +                const int32_t image_start = (int32_t) flat_tokens.size();
@@ -528,18 +577,22 @@ index 0000000..ad45cfc
 +                return 1;
 +            }
 +        }
++        timings.flat_setup_ms =
++            (ggml_time_us() - flat_setup_start) / 1000.0
++            - timings.vision_encode_ms;
 +
 +        if (flat_tokens.empty() || flat_tokens.back() != marker_token) {
 +            std::fprintf(stderr, "Protocol marker is not the final token\n");
 +            return 1;
 +        }
-+        if (!ensure_context(flat_tokens.size())) {
++        if (!ensure_context(flat_tokens.size(), timings.context_create_ms)) {
 +            return 1;
 +        }
 +        const int32_t marker = (int32_t) flat_tokens.size() - 1;
 +        std::vector<float> logits(req.rows.size());
 +        std::vector<float> importances(flat_tokens.size());
 +        float loss = 0.0f;
++        const int64_t attribution_start = ggml_time_us();
 +        const int32_t rc = llama_attribution_eval_media(
 +            ctx,
 +            flat_tokens.data(), (int32_t) flat_tokens.size(),
@@ -550,10 +603,13 @@ index 0000000..ad45cfc
 +            marker,
 +            req.rows.data(), (int32_t) req.rows.size(),
 +            logits.data(), importances.data(), &loss);
++        timings.attribution_eval_ms =
++            (ggml_time_us() - attribution_start) / 1000.0;
 +        if (rc != 0) {
 +            std::fprintf(stderr, "attribution_eval_media failed rc=%d\n", rc);
 +            return 1;
 +        }
++        llama_attribution_get_last_timings(ctx, &timings.attribution);
 +        print_media_json(
 +            flat_tokens,
 +            image_starts,
@@ -563,7 +619,8 @@ index 0000000..ad45cfc
 +            logits,
 +            importances,
 +            loss,
-+            (ggml_time_us() - start) / 1000.0);
++            (ggml_time_us() - start) / 1000.0,
++            timings);
 +        return 0;
 +    };
 +
@@ -571,24 +628,34 @@ index 0000000..ad45cfc
 +        if (req.image) {
 +            return run_media(req);
 +        }
-+        if (!ensure_context(req.tokens.size())) {
++        profile_timings timings;
++        const int64_t start = ggml_time_us();
++        if (!ensure_context(req.tokens.size(), timings.context_create_ms)) {
 +            return 1;
 +        }
 +        std::vector<float> logits(req.rows.size());
 +        std::vector<float> importances(req.tokens.size());
 +        float loss = 0.0f;
-+        const int64_t start = ggml_time_us();
 +        const int32_t rc = llama_attribution_eval(
 +            ctx,
 +            req.tokens.data(), (int32_t) req.tokens.size(),
 +            req.marker,
 +            req.rows.data(), (int32_t) req.rows.size(),
 +            logits.data(), importances.data(), &loss);
++        timings.attribution_eval_ms =
++            (ggml_time_us() - start) / 1000.0
++            - timings.context_create_ms;
 +        if (rc != 0) {
 +            std::fprintf(stderr, "attribution_eval failed rc=%d\n", rc);
 +            return 1;
 +        }
-+        print_json(logits, importances, loss, (ggml_time_us() - start) / 1000.0);
++        llama_attribution_get_last_timings(ctx, &timings.attribution);
++        print_json(
++            logits,
++            importances,
++            loss,
++            (ggml_time_us() - start) / 1000.0,
++            timings);
 +        return 0;
 +    };
 +
@@ -621,10 +688,10 @@ index 0000000..ad45cfc
 +    return rc;
 +}
 diff --git a/include/llama.h b/include/llama.h
-index cbe361e..e025a94 100644
+index cbe361e..a23dab7 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -1034,6 +1034,44 @@ extern "C" {
+@@ -1034,6 +1034,62 @@ extern "C" {
              struct llama_context * ctx,
                struct llama_batch   batch);
  
@@ -666,11 +733,29 @@ index cbe361e..e025a94 100644
 +                              float * importance_out,
 +                              float * loss_out);
 +
++    struct llama_attribution_timings {
++        float readout_rows_ms;
++        float embedding_materialize_ms;
++        float memory_init_ms;
++        float forward_graph_ms;
++        float backward_graph_ms;
++        float scheduler_alloc_ms;
++        float input_stage_ms;
++        float compute_ms;
++        float readback_ms;
++        float total_ms;
++    };
++
++    // Profiling helper available in the optimization worktree only.
++    LLAMA_API int32_t llama_attribution_get_last_timings(
++            const struct llama_context * ctx,
++            struct llama_attribution_timings * timings_out);
++
      // Set the number of threads used for decoding
      // n_threads is the number of threads used for generation (single token)
      // n_threads_batch is the number of threads used for prompt and batch processing (multiple tokens)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 4cea1c8..b184d71 100644
+index 4cea1c8..e9b7000 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -167,6 +167,7 @@ llama_context::llama_context(
@@ -689,7 +774,7 @@ index 4cea1c8..b184d71 100644
      memory_update(false);
  
      llama_memory_context_ptr mctx;
-@@ -3712,6 +3714,394 @@ std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> llama_context:
+@@ -3712,6 +3714,445 @@ std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> llama_context:
  // training
  //
  
@@ -709,6 +794,11 @@ index 4cea1c8..b184d71 100644
 +        float             * logits_out,
 +        float             * importance_out,
 +        float             * loss_out) {
++    const int64_t total_start_us = ggml_time_us();
++    attribution_last_timings = {};
++    auto elapsed_ms = [](int64_t start_us) {
++        return (float) ((ggml_time_us() - start_us) / 1000.0);
++    };
 +    if (!tokens || !readout_rows || !logits_out || !importance_out) {
 +        return -1;
 +    }
@@ -765,6 +855,7 @@ index 4cea1c8..b184d71 100644
 +            image_embeddings || n_image_embeddings != 0) {
 +        return -23;
 +    }
++    const int64_t readout_start_us = ggml_time_us();
 +    std::vector<float> readout_weights((size_t) n_readout_rows * n_embd);
 +    const auto * output_traits = ggml_get_type_traits(model.output->type);
 +    const size_t output_row_bytes = ggml_row_size(model.output->type, n_embd);
@@ -780,9 +871,11 @@ index 4cea1c8..b184d71 100644
 +            readout_weights.data() + (size_t) i * n_embd,
 +            n_embd);
 +    }
++    attribution_last_timings.readout_rows_ms = elapsed_ms(readout_start_us);
 +    // Materialize the original embedding rows for Gradient x Input. The model
 +    // itself uses the normal Token-ID path; a zero F32 addend below provides an
 +    // identity-gradient activation leaf while every model weight stays frozen.
++    const int64_t embedding_start_us = ggml_time_us();
 +    std::vector<float> embeddings((size_t) n_tokens * n_embd);
 +    const auto * type_traits = ggml_get_type_traits(model.tok_embd->type);
 +    if (!type_traits || !type_traits->to_float) {
@@ -841,7 +934,9 @@ index 4cea1c8..b184d71 100644
 +    batch.n_seq_id = n_seq_id.data();
 +    batch.seq_id   = seq_ids.data();
 +    batch.logits   = output_flags.data();
++    attribution_last_timings.embedding_materialize_ms = elapsed_ms(embedding_start_us);
 +
++    const int64_t memory_start_us = ggml_time_us();
 +    memory_update(false);
 +    if (!balloc->init(batch, model.vocab, memory.get(), n_embd,
 +            cparams.kv_unified ? LLAMA_MAX_SEQ : cparams.n_seq_max, false)) {
@@ -852,6 +947,7 @@ index 4cea1c8..b184d71 100644
 +        return -10;
 +    }
 +    const auto & ubatch = mctx->get_ubatch();
++    attribution_last_timings.memory_init_ms = elapsed_ms(memory_start_us);
 +
 +    const bool saved_attribution = cparams.attribution;
 +    const bool saved_training = cparams.training;
@@ -870,6 +966,7 @@ index 4cea1c8..b184d71 100644
 +    };
 +
 +    n_outputs = 1;
++    const int64_t forward_graph_start_us = ggml_time_us();
 +    const uint32_t max_nodes = graph_max_nodes(ubatch.n_tokens);
 +    ggml_backend_sched_reset(sched.get());
 +    gf_res_prev.reset(new llm_graph_result(max_nodes));
@@ -881,6 +978,7 @@ index 4cea1c8..b184d71 100644
 +        restore_params();
 +        return -11;
 +    }
++    ggml_tensor * grad_target = res->t_attribution_embd;
 +    {
 +        ggml_tensor * active_output = ggml_new_tensor_2d(
 +            res->get_ctx(),
@@ -914,7 +1012,26 @@ index 4cea1c8..b184d71 100644
 +        restore_params();
 +        return -11;
 +    }
++    const char * gradient_layer_env = getenv("LLAMA_ATTRIBUTION_GRAD_LAYER");
++    if (gradient_layer_env && gradient_layer_env[0]) {
++        const int32_t gradient_layer = (int32_t) atoi(gradient_layer_env);
++        char target_name[64];
++        std::snprintf(target_name, sizeof(target_name), "l_out-%d", gradient_layer);
++        ggml_tensor * layer_target = ggml_graph_get_tensor(gf, target_name);
++        if (!layer_target || layer_target->type != GGML_TYPE_F32 ||
++                ggml_nelements(layer_target) != n_tokens * n_embd) {
++            restore_params();
++            return -24;
++        }
++        res->t_attribution_embd->flags &= ~GGML_TENSOR_FLAG_PARAM;
++        // Mark an intermediate graph node as the gradient sink. The backward
++        // builder already consults this flag before traversing its sources.
++        layer_target->flags |= GGML_TENSOR_FLAG_PARAM;
++        grad_target = layer_target;
++    }
++    attribution_last_timings.forward_graph_ms = elapsed_ms(forward_graph_start_us);
 +
++    const int64_t backward_graph_start_us = ggml_time_us();
 +    const size_t fwd_nodes = (size_t) ggml_graph_n_nodes(gf);
 +    // ggml_graph_cpy also copies the source graph's reserved hash-set capacity.
 +    // Large multimodal sequences reserve n_tokens * 40 nodes even though the
@@ -960,7 +1077,9 @@ index 4cea1c8..b184d71 100644
 +        restore_params();
 +        return -13;
 +    }
++    attribution_last_timings.backward_graph_ms = elapsed_ms(backward_graph_start_us);
 +
++    const int64_t scheduler_start_us = ggml_time_us();
 +    ggml_backend_sched_reset(sched.get());
 +    for (const auto & backend : backends) {
 +        if (backend.get() != backend_cpu) {
@@ -972,7 +1091,9 @@ index 4cea1c8..b184d71 100644
 +        restore_params();
 +        return -14;
 +    }
++    attribution_last_timings.scheduler_alloc_ms = elapsed_ms(scheduler_start_us);
 +
++    const int64_t input_stage_start_us = ggml_time_us();
 +    res->set_inputs(&ubatch);
 +    ggml_backend_t readout_backend = ggml_backend_sched_get_tensor_backend(sched.get(), res->t_attribution_readout);
 +    if (!readout_backend) {
@@ -983,7 +1104,9 @@ index 4cea1c8..b184d71 100644
 +            zero_embedding_delta.size() * sizeof(float));
 +    ggml_backend_tensor_set(res->t_attribution_readout, readout_weights.data(), 0,
 +            readout_weights.size() * sizeof(float));
++    attribution_last_timings.input_stage_ms = elapsed_ms(input_stage_start_us);
 +
++    const int64_t compute_start_us = ggml_time_us();
 +    ggml_graph_reset(gb);
 +    const ggml_status status = graph_compute(gb, true);
 +    if (status != GGML_STATUS_SUCCESS) {
@@ -991,7 +1114,9 @@ index 4cea1c8..b184d71 100644
 +        return -16;
 +    }
 +    ggml_backend_sched_synchronize(sched.get());
++    attribution_last_timings.compute_ms = elapsed_ms(compute_start_us);
 +
++    const int64_t readback_start_us = ggml_time_us();
 +    ggml_backend_t logits_backend = ggml_backend_sched_get_tensor_backend(sched.get(), res->t_attribution_logits);
 +    if (!logits_backend) {
 +        restore_params();
@@ -1007,7 +1132,7 @@ index 4cea1c8..b184d71 100644
 +        }
 +    }
 +
-+    ggml_tensor * grad = ggml_graph_get_grad(gb, res->t_attribution_embd);
++    ggml_tensor * grad = ggml_graph_get_grad(gb, grad_target);
 +    if (!grad) {
 +        restore_params();
 +        return -18;
@@ -1031,6 +1156,8 @@ index 4cea1c8..b184d71 100644
 +        }
 +        importance_out[i] = (float) std::sqrt(energy);
 +    }
++    attribution_last_timings.readback_ms = elapsed_ms(readback_start_us);
++    attribution_last_timings.total_ms = elapsed_ms(total_start_us);
 +
 +    restore_params();
 +    return 0;
@@ -1081,10 +1208,19 @@ index 4cea1c8..b184d71 100644
 +        logits_out, importance_out, loss_out);
 +}
 +
++int32_t llama_context::attribution_get_last_timings(
++        llama_attribution_timings * timings_out) const {
++    if (!timings_out) {
++        return -1;
++    }
++    *timings_out = attribution_last_timings;
++    return 0;
++}
++
  static void llama_set_param(struct ggml_tensor * tensor, llama_opt_param_filter param_filter, void * userdata) {
      if (!tensor || tensor->type != GGML_TYPE_F32) {
          return;
-@@ -4799,6 +5189,70 @@ int32_t llama_decode(
+@@ -4799,6 +5240,79 @@ int32_t llama_decode(
      return ret;
  }
  
@@ -1152,14 +1288,23 @@ index 4cea1c8..b184d71 100644
 +    );
 +}
 +
++int32_t llama_attribution_get_last_timings(
++        const llama_context * ctx,
++        llama_attribution_timings * timings_out) {
++    if (!ctx) {
++        return -1;
++    }
++    return ctx->attribution_get_last_timings(timings_out);
++}
++
  //
  // perf
  //
 diff --git a/src/llama-context.h b/src/llama-context.h
-index df372fd..7e46d12 100644
+index df372fd..caa6096 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
-@@ -222,6 +222,54 @@ struct llama_context {
+@@ -222,7 +222,60 @@ struct llama_context {
              int64_t                          ndata_in_loop,
              int64_t                          t_loop_start);
  
@@ -1211,9 +1356,15 @@ index df372fd..7e46d12 100644
 +            float             * importance_out,
 +            float             * loss_out);
 +
++    int32_t attribution_get_last_timings(
++            llama_attribution_timings * timings_out) const;
++
  private:
++    llama_attribution_timings attribution_last_timings = {};
++
      //
      // output
+     //
 diff --git a/src/llama-cparams.h b/src/llama-cparams.h
 index b5864f7..9331839 100644
 --- a/src/llama-cparams.h
@@ -1283,6 +1434,38 @@ index 93fbde8..a9f9262 100644
      ggml_tensor * t_embd_pooled = nullptr;
      ggml_tensor * t_h_pre_norm  = nullptr; // [n_embd, n_outputs] hidden state before final output norm
  
+diff --git a/src/models/delta-net-base.cpp b/src/models/delta-net-base.cpp
+index e547f09..0f9c495 100644
+--- a/src/models/delta-net-base.cpp
++++ b/src/models/delta-net-base.cpp
+@@ -522,6 +522,10 @@ ggml_tensor * llm_build_delta_net_base::build_conv_state(
+                          conv_input->nb[2], (conv_input->ne[0] - conv_states->ne[0]) * ggml_element_size(conv_input));
+         cb(last_conv_states, "last_conv_states", il);
+ 
++        if (cparams.attribution) {
++            return conv_input;
++        }
++
+         ggml_tensor * state_update_target =
+             ggml_view_2d(ctx0, conv_states_all, (conv_kernel_size - 1) * conv_channels, n_seqs, conv_states_all->nb[1],
+                          kv_head * (conv_kernel_size - 1) * conv_channels * ggml_element_size(conv_states_all));
+@@ -587,10 +591,12 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
+         cb(output, "attn_output", il);
+         cb(new_state, "new_state", il);
+ 
+-        ggml_build_forward_expand(gf,
+-                ggml_cpy(ctx0, new_state,
+-                    ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs, ssm_states_all->nb[1],
+-                        kv_head * hparams.n_embd_s() * ggml_element_size(ssm_states_all))));
++        if (!cparams.attribution) {
++            ggml_build_forward_expand(gf,
++                    ggml_cpy(ctx0, new_state,
++                        ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs, ssm_states_all->nb[1],
++                            kv_head * hparams.n_embd_s() * ggml_element_size(ssm_states_all))));
++        }
+ 
+         return output;
+     }
 diff --git a/src/models/qwen35.cpp b/src/models/qwen35.cpp
 index 40af29f..bbc6904 100644
 --- a/src/models/qwen35.cpp
@@ -1307,4 +1490,3 @@ index 40af29f..bbc6904 100644
      // LM head
      cur = build_lora_mm(model.output, cur);
  
-
