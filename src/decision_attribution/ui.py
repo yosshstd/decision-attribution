@@ -578,9 +578,7 @@ def main() -> int:
         threads=args.threads,
         image_max_tokens=args.image_max_tokens,
         grad_layer=(
-            args.grad_layer
-            if args.backend == "gguf" and args.grad_layer >= 0
-            else None
+            args.grad_layer if args.backend == "gguf" and args.grad_layer >= 0 else None
         ),
     )
     build_demo(state).launch(

@@ -43,7 +43,9 @@ def summarize(samples: list[dict[str, Any]]) -> dict[str, Any]:
         "readback_ms",
     )
     top = {
-        key: mean([float(sample["stage_latency_ms"].get(key, 0.0)) for sample in samples])
+        key: mean(
+            [float(sample["stage_latency_ms"].get(key, 0.0)) for sample in samples]
+        )
         for key in top_keys
     }
     native = {
@@ -105,6 +107,7 @@ def main() -> int:
     args = parser.parse_args()
 
     paths = get_paths()
+
     def create_runtime(*, image_mode: bool) -> GGUFDeciderRuntime:
         return GGUFDeciderRuntime(
             model=paths.model,
@@ -117,6 +120,7 @@ def main() -> int:
             mmproj=paths.mmproj if image_mode else None,
             grad_layer=args.grad_layer if args.grad_layer >= 0 else None,
         )
+
     text_question = {
         "type": "noul",
         "instructions": "これは重大な事故ですか？",

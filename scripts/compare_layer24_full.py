@@ -149,12 +149,9 @@ def spearman(left: list[float], right: list[float], indices: list[int]) -> float
     ra = ranks(a)
     rb = ranks(b)
     middle = (len(a) - 1) / 2
-    numerator = sum(
-        (x - middle) * (y - middle) for x, y in zip(ra, rb, strict=True)
-    )
+    numerator = sum((x - middle) * (y - middle) for x, y in zip(ra, rb, strict=True))
     denominator = math.sqrt(
-        sum((x - middle) ** 2 for x in ra)
-        * sum((y - middle) ** 2 for y in rb)
+        sum((x - middle) ** 2 for x in ra) * sum((y - middle) ** 2 for y in rb)
     )
     return numerator / denominator if denominator else 1.0
 
@@ -249,9 +246,7 @@ def main() -> int:
         indices = state_indices(left)
         shallow_top5 = top_state_tokens(left, 5)
         full_top5 = top_state_tokens(right, 5)
-        shallow_precision = sum(
-            is_relevant(token, terms) for token in shallow_top5
-        ) / 5
+        shallow_precision = sum(is_relevant(token, terms) for token in shallow_top5) / 5
         full_precision = sum(is_relevant(token, terms) for token in full_top5) / 5
         shallow_auc = semantic_auc(left, terms)
         full_auc = semantic_auc(right, terms)
@@ -297,9 +292,7 @@ def main() -> int:
             row["full_semantic_precision5"] for row in rows
         )
         / len(rows),
-        "mean_layer24_semantic_auc": sum(
-            row["layer24_semantic_auc"] for row in rows
-        )
+        "mean_layer24_semantic_auc": sum(row["layer24_semantic_auc"] for row in rows)
         / len(rows),
         "mean_full_semantic_auc": sum(row["full_semantic_auc"] for row in rows)
         / len(rows),

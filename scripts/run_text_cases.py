@@ -55,9 +55,7 @@ CASES: tuple[dict[str, Any], ...] = (
     {
         "id": "ja_data_leak_choice",
         "expected": "B",
-        "state": (
-            "顧客情報を外部メールへ送信し、宛先を誤って競合他社に届けた。"
-        ),
+        "state": ("顧客情報を外部メールへ送信し、宛先を誤って競合他社に届けた。"),
         "question": {
             "type": "choice",
             "instructions": "最も近い分類は？",
@@ -86,8 +84,7 @@ CASES: tuple[dict[str, Any], ...] = (
         "id": "ja_data_breach_urgent",
         "expected": "3",
         "state": (
-            "本番DBに不正アクセスがあり、個人情報を含む約10万件が"
-            "流出した可能性がある。"
+            "本番DBに不正アクセスがあり、個人情報を含む約10万件が流出した可能性がある。"
         ),
         "question": {
             "type": "score",
@@ -108,9 +105,7 @@ CASES: tuple[dict[str, Any], ...] = (
     {
         "id": "ja_sarcasm_yes",
         "expected": "true",
-        "state": (
-            "本番DBを消してくれてありがとう。復旧作業で週末が全部つぶれた。"
-        ),
+        "state": ("本番DBを消してくれてありがとう。復旧作業で週末が全部つぶれた。"),
         "question": {
             "type": "noul",
             "instructions": "これは皮肉を含む表現ですか？",
