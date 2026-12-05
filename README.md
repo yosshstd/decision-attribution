@@ -19,6 +19,11 @@ Version `11.5.0` の既定バックエンドは
 llama-tq の C++ 実装で、PyTorch と Transformers を import しません。
 画像入力では、同じリポジトリのF16 Vision Projectorをmtmd経由で読み込みます。
 
+このプロジェクトでは推論・評価・Web UIを
+`pplx-decider-flash-v1.3-Q4_K_M.gguf`で固定します。別量子化への切り替えは、
+ユーザーが明示的に運用ルールを変更した場合だけ行います。通常の利用では
+CUDA推論を使い、CPUは診断用のフォールバックとして明示します。
+
 ## 手法
 
 現在の質問で有効な Decider Readout 行だけを選びます。
