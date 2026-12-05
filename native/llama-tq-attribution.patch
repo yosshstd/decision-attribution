@@ -688,7 +688,7 @@ index cbe361e..a23dab7 100644
      // n_threads is the number of threads used for generation (single token)
      // n_threads_batch is the number of threads used for prompt and batch processing (multiple tokens)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 4cea1c8..44f68b4 100644
+index 4cea1c8..17dfcef 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -167,6 +167,7 @@ llama_context::llama_context(
@@ -707,7 +707,7 @@ index 4cea1c8..44f68b4 100644
      memory_update(false);
  
      llama_memory_context_ptr mctx;
-@@ -3712,6 +3714,781 @@ std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> llama_context:
+@@ -3712,6 +3714,850 @@ std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> llama_context:
  // training
  //
  
@@ -1081,6 +1081,8 @@ index 4cea1c8..44f68b4 100644
 +        std::vector<double> value_score((size_t) n_tokens, 0.0);
 +        std::vector<double> attn_value_score((size_t) n_tokens, 0.0);
 +        std::vector<double> centered_score((size_t) n_tokens, 0.0);
++        std::vector<std::vector<double>> centered_units((size_t) n_tokens);
++        std::vector<std::vector<double>> centered_rank_units((size_t) n_tokens);
 +        std::vector<double> weights((size_t) n_tokens);
 +        double total_layer_weight = 0.0;
 +
@@ -1132,6 +1134,9 @@ index 4cea1c8..44f68b4 100644
 +            std::vector<double> layer_value((size_t) n_tokens, 0.0);
 +            std::vector<double> layer_attn_value((size_t) n_tokens, 0.0);
 +            std::vector<double> layer_centered_sq((size_t) n_tokens, 0.0);
++            std::vector<std::vector<double>> layer_centered_units(
++                (size_t) n_tokens,
++                std::vector<double>((size_t) n_q_heads, 0.0));
 +
 +            for (int64_t qh = 0; qh < n_q_heads; ++qh) {
 +                const int64_t kvh = qh / (n_q_heads / n_kv_heads);
@@ -1181,6 +1186,8 @@ index 4cea1c8..44f68b4 100644
 +                    layer_value[i] += std::sqrt(value_energy);
 +                    layer_attn_value[i] += attention * std::sqrt(value_energy);
 +                    layer_centered_sq[i] += attention * attention * centered_energy;
++                    layer_centered_units[i][qh] =
++                        attention * std::sqrt(centered_energy);
 +                    if (proxy_component == "attention") {
 +                        layer_score[i] += attention;
 +                    } else if (proxy_component == "value") {
@@ -1212,6 +1219,31 @@ index 4cea1c8..44f68b4 100644
 +            value_mean = value_mean / n_tokens + 1e-12;
 +            attn_value_mean = attn_value_mean / n_tokens + 1e-12;
 +            centered_mean = centered_mean / n_tokens + 1e-12;
++            double centered_unit_sum = 0.0;
++            for (int32_t i = 0; i < n_tokens; ++i) {
++                for (int64_t qh = 0; qh < n_q_heads; ++qh) {
++                    centered_unit_sum += layer_centered_units[i][qh];
++                }
++            }
++            const double centered_unit_mean =
++                centered_unit_sum / (n_tokens * n_q_heads) + 1e-12;
++            std::vector<std::vector<double>> layer_rank_units(
++                (size_t) n_tokens,
++                std::vector<double>((size_t) n_q_heads, 0.0));
++            for (int64_t qh = 0; qh < n_q_heads; ++qh) {
++                std::vector<std::pair<double, int32_t>> ranked;
++                ranked.reserve(n_tokens);
++                for (int32_t i = 0; i < n_tokens; ++i) {
++                    ranked.emplace_back(layer_centered_units[i][qh], i);
++                }
++                std::sort(ranked.begin(), ranked.end());
++                for (int32_t rank = 0; rank < n_tokens; ++rank) {
++                    layer_rank_units[ranked[rank].second][qh] =
++                        n_tokens > 1
++                            ? (double) rank / (double) (n_tokens - 1)
++                            : 0.0;
++                }
++            }
 +            const double recency_weight = std::pow(
 +                0.5, (double) (proxy_layers.size() - layer_index - 1));
 +            for (int32_t i = 0; i < n_tokens; ++i) {
@@ -1225,11 +1257,18 @@ index 4cea1c8..44f68b4 100644
 +                    (layer_attn_value[i] / n_q_heads) / attn_value_mean;
 +                centered_score[i] += recency_weight *
 +                    (layer_centered_sq[i] / centered_mean);
++                for (int64_t qh = 0; qh < n_q_heads; ++qh) {
++                    centered_units[i].push_back(
++                        layer_centered_units[i][qh] / centered_unit_mean);
++                    centered_rank_units[i].push_back(layer_rank_units[i][qh]);
++                }
 +            }
 +            total_layer_weight += recency_weight;
 +        }
 +
 +        std::vector<double> embedding_norm((size_t) n_tokens, 0.0);
++        std::vector<double> common_mode_score((size_t) n_tokens, 0.0);
++        std::vector<double> common_rank_score((size_t) n_tokens, 0.0);
 +        for (int32_t i = 0; i < n_tokens; ++i) {
 +            double embedding_energy = 0.0;
 +            for (int64_t d = 0; d < n_embd; ++d) {
@@ -1237,6 +1276,21 @@ index 4cea1c8..44f68b4 100644
 +                embedding_energy += embedding * embedding;
 +            }
 +            embedding_norm[i] = std::sqrt(embedding_energy);
++            auto values = centered_units[i];
++            const auto median = values.begin() + values.size() / 2;
++            std::nth_element(values.begin(), median, values.end());
++            double mean_square = 0.0;
++            for (double value : values) {
++                mean_square += value * value;
++            }
++            common_mode_score[i] = std::max(
++                0.0,
++                std::sqrt(mean_square / values.size()) - *median);
++            auto ranks = centered_rank_units[i];
++            const auto rank_median = ranks.begin() + ranks.size() / 2;
++            std::nth_element(ranks.begin(), rank_median, ranks.end());
++            const double peak_rank = *std::max_element(ranks.begin(), ranks.end());
++            common_rank_score[i] = std::max(0.0, peak_rank - *rank_median);
 +        }
 +        if (proxy_component == "balanced") {
 +            double attention_min = INFINITY;
@@ -1284,6 +1338,21 @@ index 4cea1c8..44f68b4 100644
 +                } else if (proxy_component == "centered") {
 +                    importance_out[i] = (float) (
 +                        centered_score[i] / total_layer_weight);
++                    continue;
++                } else if (proxy_component == "centered_common_rms") {
++                    importance_out[i] = (float) common_mode_score[i];
++                    continue;
++                } else if (proxy_component == "centered_common_rank") {
++                    importance_out[i] = (float) common_rank_score[i];
++                    continue;
++                } else if (proxy_component == "centered_common_rank_embedding") {
++                    importance_out[i] = (float) (
++                        common_rank_score[i] * embedding_norm[i]);
++                    continue;
++                } else if (proxy_component == "centered_rank_blend") {
++                    importance_out[i] = (float) std::sqrt(
++                        std::max(centered_score[i] / total_layer_weight, 0.0) *
++                        common_rank_score[i]);
 +                    continue;
 +                }
 +                importance_out[i] = (float) (
@@ -1489,7 +1558,7 @@ index 4cea1c8..44f68b4 100644
  static void llama_set_param(struct ggml_tensor * tensor, llama_opt_param_filter param_filter, void * userdata) {
      if (!tensor || tensor->type != GGML_TYPE_F32) {
          return;
-@@ -4799,6 +5576,79 @@ int32_t llama_decode(
+@@ -4799,6 +5645,79 @@ int32_t llama_decode(
      return ret;
  }
  

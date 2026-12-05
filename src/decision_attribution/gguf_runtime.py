@@ -29,6 +29,7 @@ FORWARD_MAVS_METHODS = (
     "attn_value",
     "centered",
     "centered_embedding",
+    "centered_rank_blend",
 )
 
 
@@ -485,6 +486,7 @@ class GGUFDeciderRuntime:
             "attn_value": "attention-value",
             "centered": "centered-value",
             "centered_embedding": "centered-value-embedding",
+            "centered_rank_blend": "centered-rank-blend",
         }[self.forward_method]
         baseline_suffix = "baseline-" if self.mavs_baseline is not None else ""
         return AttributionResult(

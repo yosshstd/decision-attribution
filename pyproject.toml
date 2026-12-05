@@ -1,6 +1,6 @@
 [project]
 name = "decision-attribution"
-version = "11.4.0"
+version = "11.5.0"
 description = "PyTorch-free GGUF image/text and NF4 readout-energy attribution"
 readme = "README.md"
 authors = [

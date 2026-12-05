@@ -72,6 +72,7 @@ def test_mavs_baseline_correction_can_be_disabled() -> None:
 def test_forward_mavs_method_can_be_selected() -> None:
     state = AppState(Path("/nonexistent"), max_length=2048)
 
+    assert state.forward_method == "centered_rank_blend"
     state.set_forward_method("centered")
 
     assert state.forward_method == "centered"

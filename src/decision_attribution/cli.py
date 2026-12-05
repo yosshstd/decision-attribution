@@ -286,7 +286,7 @@ def _add_gguf_paths(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--forward-method",
         choices=FORWARD_MAVS_METHODS,
-        default="balanced",
+        default="centered_rank_blend",
         help=(
             "Forward-only MAVS score: balanced, attention-value, or "
             "centered-value variants."

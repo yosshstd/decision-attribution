@@ -80,6 +80,13 @@ O_h = sum_j A_hj V_hj
 S_i = sqrt(mean_h(A_hi^2 * ||V_hi - O_h||^2))
 ```
 
+`centered_rank_blend` combines that score with a parameter-free rank-contrast
+term. For every layer/head, token scores are converted to ranks within the
+sequence. A token's peak rank minus its median rank measures selective
+activation rather than common-mode activation across all heads and layers.
+The final score is the geometric mean of centered sensitivity and this rank
+contrast. It uses the same Forward and QKV readback.
+
 No punctuation, symbol, stop-token, or other lexical filtering is performed.
 This mode is an ultra-fast information-routing proxy, not a causal Gradient
 attribution.

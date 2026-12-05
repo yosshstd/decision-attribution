@@ -42,6 +42,7 @@ GRADIENT_MODE_CHOICES = [
     ("Exact — Full VJP", -1),
 ]
 FORWARD_METHOD_CHOICES = [
+    ("Centered–Rank Contrast (recommended)", "centered_rank_blend"),
     ("Balanced + Token baseline", "balanced"),
     ("Attention × Value norm", "attn_value"),
     ("Centered Value: A × ||V−O||", "centered"),
@@ -67,7 +68,7 @@ class AppState:
         image_max_tokens: int = DEFAULT_IMAGE_MAX_TOKENS,
         grad_layer: int | None = DEFAULT_GRAD_LAYER,
         forward_proxy: bool = False,
-        forward_method: str = "balanced",
+        forward_method: str = "centered_rank_blend",
         mavs_baseline_correction: bool = True,
     ) -> None:
         self.backend = backend
@@ -650,7 +651,7 @@ def main() -> int:
     parser.add_argument(
         "--forward-method",
         choices=[value for _, value in FORWARD_METHOD_CHOICES],
-        default="balanced",
+        default="centered_rank_blend",
     )
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--threads", type=int, default=8)

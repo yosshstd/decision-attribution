@@ -14,7 +14,7 @@ example-image terms are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTIC
 切り替えられます。`--forward-proxy` ではBackwardを完全に省略する
 Balanced MAVSにToken基準値補正を加えて使用できます。
 
-Version `11.4.0` の既定バックエンドは
+Version `11.5.0` の既定バックエンドは
 `fxoz/pplx-decider-flash-v1.3-GGUF` の Q4_K_M です。推論経路は
 llama-tq の C++ 実装で、PyTorch と Transformers を import しません。
 画像入力では、同じリポジトリのF16 Vision Projectorをmtmd経由で読み込みます。
@@ -463,8 +463,10 @@ uv run decision-attribution explain --backend gguf --forward-proxy \
   --state "本番DBを不正操作した。" --instructions "重大ですか？"
 ```
 
-中心化は意味語AUCを改善しましたが、10ケース監査では句読点バイアスを
-十分には下げられませんでした。結果と限界は
+中心化にLayer×Head順位のコントラストを合成した「Centered–Rank Contrast」は、
+10ケース監査でAUC `0.763`、Top-5意味語precision `0.74`を維持しつつ、
+句読点・空白占有率を`13.8%`、Top-1率を`10%`へ下げました。
+結果と限界は
 [docs/CENTERED_MAVS.md](docs/CENTERED_MAVS.md) にまとめています。
 
 同一入力、ウォームアップ後5回平均:

@@ -61,6 +61,42 @@ Additional parameter-free experiments were weaker overall:
 The centered method is therefore available as an experimental Web UI and CLI
 mode, but it is not the default replacement for Balanced MAVS.
 
+## Centered–Rank Contrast
+
+Centered sensitivity suppresses exact value-norm bias but still emphasizes
+punctuation whose Value differs from the weighted output. To separate broad
+common-mode activation from selective activation, the implementation converts
+each Layer×Head centered score into a rank within the sequence.
+
+For token `i`:
+
+```text
+rank_units_i = { percentile_rank(u_i,l,h) for all l,h }
+
+rank_contrast_i =
+    max(rank_units_i) - median(rank_units_i)
+
+final_i = sqrt(centered_i * rank_contrast_i)
+```
+
+This is a parameter-free geometric mean. It combines absolute centered
+sensitivity with evidence that the token is exceptional only in selected
+heads or layers, rather than broadly high across all of them. It uses no
+Backward, VJP, calibration table, token text, language rule, or punctuation
+dictionary.
+
+| Method | Semantic AUC | Top-5 semantic precision | Punctuation/space mass | Punctuation/space Top-1 |
+|---|---:|---:|---:|---:|
+| **Centered–Rank Contrast** | **0.763** | **0.74** | **13.8%** | **10%** |
+| Centered Value | 0.778 | 0.76 | 21.5% | 40% |
+| Rank contrast alone | 0.375 | 0.36 | 9.5% | 10% |
+
+The hybrid meets the semantic and punctuation-mass targets on this small
+10-case audit. The average number of punctuation/space tokens among the top
+five remains `0.8/5` (16%), so the separate Top-5 punctuation target is not
+fully met. GPU latency could not be rerun because the model reload hit a
+host-side CUDA OOM; the Forward count and VJP count are unchanged.
+
 ## Selection
 
 ```bash
@@ -74,6 +110,7 @@ Available Forward methods:
 - `attn_value`
 - `centered`
 - `centered_embedding`
+- `centered_rank_blend`
 
 The Token baseline correction applies only to `balanced`. All methods still
 use one Forward, zero VJPs, and zero Backward passes.
