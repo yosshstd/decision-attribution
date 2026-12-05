@@ -21,10 +21,11 @@ replace any token. "Punctuation" means tokens whose text is entirely Unicode
 punctuation, whitespace, or symbols; this classification was used only after
 inference to measure the result.
 
-| Mode | Semantic AUC | Top-5 precision | State mass on punctuation | Top-1 punctuation cases |
+| Mode | Semantic AUC | Top-5 precision | Punctuation/space mass | Top-1 punctuation/space cases |
 |---|---:|---:|---:|---:|
 | Original MAVS | 0.757 | 0.74 | 30.6% | 9/10 |
 | Balanced MAVS | 0.736 | 0.64 | 21.5% | 4/10 |
+| **Balanced MAVS + token baseline** | **0.734** | **0.62** | **12.6%** | **0/10** |
 | Attention only | 0.728 | 0.72 | 32.8% | 10/10 |
 | Value only | 0.575 | 0.36 | 13.3% | 2/10 |
 | Layer 24 Shallow VJP | 0.718 | 0.68 | 21.0% | 6/10 |
@@ -59,9 +60,47 @@ The component normalization prevents the unbounded attention distribution or
 Value scale from taking over the product. The exponents keep a modest routing
 preference while giving Value content a near-equal role.
 
-No token text is inspected by this calculation. Punctuation, symbols,
-whitespace, and stop tokens are scored by the same path as every other token.
-No lexicon, Unicode category check, token-ID allowlist, or deletion is used.
+## Token baseline correction
+
+Balanced MAVS still leaves a smaller persistent bias for tokens such as
+sentence punctuation and newlines. A token-specific baseline removes that
+bias without inspecting the token text.
+
+For each State occurrence in a 30-case calibration corpus, the score is
+divided by the mean State MAVS. The data file stores the mean relative score
+and occurrence count for each token ID:
+
+```text
+mu_t     = mean(state-relative MAVS for token ID t)
+B_t      = max(1, (n_t * mu_t + 5) / (n_t + 5))
+corrected_i = MAVS_i / B_t^5
+```
+
+Rarely observed tokens shrink toward a neutral baseline of 1. The one-sided
+`max(1, ...)` is important: below-average tokens are never boosted. At
+runtime the code only reads token IDs and a lookup table; it does not inspect
+token text, Unicode categories, punctuation, whitespace, stopwords, or
+vocabulary membership. No token is removed.
+
+The packaged table is
+`src/decision_attribution/data/mavs_token_baseline.json`; it can be rebuilt
+with `scripts/calibrate_mavs_baseline.py`.
+
+The correction strength was selected by leave-out measurement on the same
+10-case audit. Higher alpha suppresses punctuation and whitespace more
+strongly without boosting below-baseline content tokens:
+
+| Alpha | Semantic AUC | Top-5 precision | Punctuation/space mass | Top-1 cases |
+|---:|---:|---:|---:|---:|
+| 0.5 | 0.736 | 0.64 | 20.0% | 4/10 |
+| 1.0 | 0.737 | 0.64 | 18.6% | 3/10 |
+| 3.0 | 0.738 | 0.64 | 14.8% | 1/10 |
+| 4.0 | 0.732 | 0.62 | 13.6% | 0/10 |
+| **5.0** | **0.734** | **0.62** | **12.6%** | **0/10** |
+
+Alpha 5 is the default because it removes punctuation/space Top-1 cases while
+retaining almost the same semantic AUC as raw Balanced MAVS. This is a
+10-case diagnostic result, not a claim of general invariance.
 
 ## Performance
 

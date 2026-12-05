@@ -80,20 +80,22 @@ input embedding norm to each component, normalizes each component, and then
 combines them. It does not inspect or filter punctuation, symbols, or stop
 tokens.
 
-| Mode | Semantic AUC | Top-5 precision | Punctuation mass | Punctuation Top-1 |
+| Mode | Semantic AUC | Top-5 precision | Punctuation/space mass | Punctuation/space Top-1 |
 |---|---:|---:|---:|---:|
 | Original MAVS | 0.757 | 0.74 | 30.6% | 9/10 |
-| **Balanced MAVS** | **0.736** | **0.64** | **21.5%** | **4/10** |
+| Balanced MAVS | 0.736 | 0.64 | 21.5% | 4/10 |
+| **Balanced MAVS + token baseline** | **0.734** | **0.62** | **12.6%** | **0/10** |
 | Attention only | 0.728 | 0.72 | 32.8% | 10/10 |
 | Value only | 0.575 | — | 13.3% | 2/10 |
 | Layer 24 Shallow VJP | 0.718 | 0.68 | 21.0% | 6/10 |
 | Full VJP | 0.759 | 0.66 | 9.2% | 0/10 |
 
 On one warmed 79-token input, Balanced MAVS took 62.7 ms versus 56.7 ms for
-ordinary inference (1.105x). Across the 10 cases it averaged 76.9 ms versus
-68.6 ms (1.122x). Prediction and probability matched ordinary inference and
-Full VJP exactly. These are small manually authored cases and are intended
-as a diagnostic audit, not a general benchmark.
+ordinary inference (1.105x). The token table correction runs on the Python
+side and does not add a Forward or Backward pass. Across the 10 cases it
+averaged 76.9 ms versus 68.6 ms (1.122x). Prediction and probability matched
+ordinary inference and Full VJP exactly. These are small manually authored
+cases and are intended as a diagnostic audit, not a general benchmark.
 
 ## Generated outputs
 

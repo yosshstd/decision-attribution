@@ -35,7 +35,7 @@ DEFAULT_SPECIAL_TOKENS = (
 DEFAULT_CHECKPOINT = PATHS.checkpoint
 QUESTION_TYPES = ["noul", "choice", "score"]
 GRADIENT_MODE_CHOICES = [
-    ("Ultra fast — Balanced Forward MAVS (~1.1x)", -2),
+    ("Ultra fast — Balanced MAVS + baseline (~1.1x)", -2),
     ("Fast — Layer 28", 28),
     ("Recommended — Layer 24", 24),
     ("Balanced — Layer 16", 16),
@@ -61,6 +61,7 @@ class AppState:
         image_max_tokens: int = DEFAULT_IMAGE_MAX_TOKENS,
         grad_layer: int | None = DEFAULT_GRAD_LAYER,
         forward_proxy: bool = False,
+        mavs_baseline_correction: bool = True,
     ) -> None:
         self.backend = backend
         self.checkpoint = checkpoint
@@ -76,6 +77,7 @@ class AppState:
         self.image_max_tokens = image_max_tokens
         self.grad_layer = grad_layer
         self.forward_proxy = forward_proxy
+        self.mavs_baseline_correction = mavs_baseline_correction
         self.runtime: Any = None
         self._runtime_lock = threading.RLock()
 
@@ -103,6 +105,7 @@ class AppState:
                         image_max_tokens=self.image_max_tokens,
                         grad_layer=self.grad_layer,
                         forward_proxy=self.forward_proxy,
+                        mavs_baseline_correction=self.mavs_baseline_correction,
                     )
             return self.runtime
 
@@ -136,6 +139,18 @@ class AppState:
                     close()
             self.grad_layer = grad_layer
             self.forward_proxy = forward_proxy
+
+    def set_mavs_baseline_correction(self, enabled: bool) -> None:
+        with self._runtime_lock:
+            if self.mavs_baseline_correction == enabled:
+                return
+            runtime = self.runtime
+            self.runtime = None
+            if runtime is not None:
+                close = getattr(runtime, "close", None)
+                if callable(close):
+                    close()
+            self.mavs_baseline_correction = enabled
 
 
 def _option_descriptions(rows: Any) -> list[str]:
@@ -249,11 +264,13 @@ def build_demo(state: AppState) -> gr.Blocks:
         option_rows: Any,
         image_files: Any,
         gradient_mode: int,
+        mavs_baseline_correction: bool,
     ) -> tuple[Any, ...]:
         try:
             if state.backend != "gguf" and gradient_mode != -1:
                 raise ValueError("軽量VJPとForward AVSはGGUFバックエンド専用です")
             use_forward_proxy = gradient_mode == -2
+            state.set_mavs_baseline_correction(mavs_baseline_correction)
             state.set_attribution_mode(
                 gradient_mode if gradient_mode >= 0 else None,
                 forward_proxy=use_forward_proxy,
@@ -429,6 +446,14 @@ def build_demo(state: AppState) -> gr.Blocks:
                             " Full VJP: 従来の全層計算"
                         ),
                     )
+                    baseline_correction = gr.Checkbox(
+                        label="Token baseline correction",
+                        value=state.mavs_baseline_correction,
+                        info=(
+                            "Backwardなしで、恒常的に高いTokenの相対MAVSだけを減衰。"
+                            "文字種や句読点リストは使用しません。"
+                        ),
+                    )
                     options_hint = gr.Markdown(
                         "選択肢を1行ずつ入力してください。"
                         "A/B/Cは自動で割り当てられます。空欄は無視されます。",
@@ -504,6 +529,7 @@ def build_demo(state: AppState) -> gr.Blocks:
                 option_rows,
                 image_files,
                 gradient_mode,
+                baseline_correction,
             ],
             outputs=[
                 probability,

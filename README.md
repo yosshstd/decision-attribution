@@ -12,9 +12,9 @@ example-image terms are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTIC
 **Forward 1 回 + VJP 1 回**で算出します。既定ではBackwardをLayer 24で
 止める軽量近似を使い、`--grad-layer -1` で入力Embeddingまでの全層VJPへ
 切り替えられます。`--forward-proxy` ではBackwardを完全に省略する
-Balanced MAVSを使用できます。
+Balanced MAVSにToken基準値補正を加えて使用できます。
 
-Version `11.2.0` の既定バックエンドは
+Version `11.3.0` の既定バックエンドは
 `fxoz/pplx-decider-flash-v1.3-GGUF` の Q4_K_M です。推論経路は
 llama-tq の C++ 実装で、PyTorch と Transformers を import しません。
 画像入力では、同じリポジトリのF16 Vision Projectorをmtmd経由で読み込みます。
@@ -407,11 +407,34 @@ c_i = minmax(content_i × ||input_embedding_i||_2)
 MAVS_i = a_i^0.53 × c_i^0.47
 ```
 
+さらに、校正用30ケースからToken IDごとのState内相対MAVS平均を作ります。
+基準が1を超えるTokenだけを減衰し、1未満のTokenを引き上げる処理はしません。
+
+```text
+B_t = max(1, (n_t μ_t + k) / (n_t + k))
+corrected_i = MAVS_i / B_(t_i)^α
+
+default: k = 5, α = 5
+```
+
+`B_t`はToken ID `t`の平滑化済み基準値、`n_t`は校正時の出現回数、
+`μ_t`はState内相対MAVSの平均です。出現回数が少ないTokenは`1`へ縮みます。
+実行時はToken IDと表の参照だけを行い、Token文字列、Unicodeカテゴリ、
+句読点一覧、ストップワード一覧は参照しません。`--raw-mavs`で補正前の値も
+取得できます。
+
+校正表の再生成:
+
+```bash
+uv run python scripts/calibrate_mavs_baseline.py
+```
+
 元MAVSは層ごとに`attention × value_norm`を掛けてから合成していたため、
 Attentionの偏りとValueの大きさが同じTokenで増幅されていました。診断では
 句読点がState重要度の`30.6%`を占め、10例中9例でTop-1になっていました。
 Balanced MAVSは両成分を独立に正規化してから合成し、一方の極端な値が全体を
-支配しないようにします。Tokenの種類や文字を判定する処理はありません。
+支配しないようにします。続くToken基準値補正は、改行・句読点・テンプレート
+Tokenが入力内容にかかわらず高く出る傾向だけをデータから減衰します。
 これは因果的なGradientではなく、最終層でDecision Markerへ伝達された情報量の
 Forward-only近似です。
 
@@ -422,17 +445,16 @@ Forward-only近似です。
 | Mode | Total | GPU compute | VJP | Ordinary inference比 |
 |---|---:|---:|---:|---:|
 | Ordinary inference | 56.7 ms | 29.8 ms | 0 | 1.00x |
-| **Balanced Forward MAVS** | **62.7 ms** | **29.9 ms** | **0** | **1.105x** |
+| **Balanced MAVS + baseline** | **62.7 ms** | **29.9 ms** | **0** | **1.105x** |
 | Layer 28 Shallow VJP | 155.9 ms | 94.9 ms | 1 | 2.75x |
 | Layer 24 Shallow VJP | 168.4 ms | 109.0 ms | 1 | 2.97x |
 | Full VJP | 287.5 ms | 219.9 ms | 1 | 5.07x |
 
 10ケースでは判断確率が通常推論・Full VJPと完全一致しました。10ケース平均は
-MAVS `76.9 ms`、通常推論`68.6 ms`で`1.122x`です。意味語AUCはMAVS `0.736`、
-Layer 24 `0.718`、Full `0.759`です。Attention支配をValue内容量で再均衡させることで、
-Top-5の意味語precisionは`0.64`、句読点寄与率は`30.6%`から`21.5%`へ、
-句読点がTop-1になるケースは`9/10`から`4/10`へ低下しました。句読点・記号・
-ストップトークンを明示的に除外する処理は使用していません。
+MAVS `76.9 ms`、通常推論`68.6 ms`で`1.122x`です。最終方式の意味語AUCは
+`0.734`、Top-5 precisionは`0.62`です。句読点・空白・改行のState内占有率は
+`30.6%`から`12.6%`へ、それらがTop-1になるケースは`9/10`から`0/10`へ
+低下しました。Python側の表参照だけなのでGPU計算量は増えていません。
 
 Noul の実行例:
 

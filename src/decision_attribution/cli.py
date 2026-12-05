@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .gguf_runtime import GGUFDeciderRuntime
+from .mavs import DEFAULT_BASELINE_PATH, load_mavs_baseline
 from .paths import get_paths
 from .result import AttributionResult
 
@@ -76,6 +77,7 @@ def _status(args: argparse.Namespace) -> int:
         "DECIDER_DECISION_CONFIG",
         DEFAULT_DECISION_CONFIG,
     )
+    mavs_baseline = load_mavs_baseline(DEFAULT_BASELINE_PATH)
     print(
         json.dumps(
             {
@@ -99,9 +101,25 @@ def _status(args: argparse.Namespace) -> int:
                 "image_max_tokens": args.image_max_tokens,
                 "grad_layer": args.grad_layer,
                 "forward_proxy": args.forward_proxy,
+                "forward_mavs_baseline": {
+                    "file": str(DEFAULT_BASELINE_PATH),
+                    "file_exists": DEFAULT_BASELINE_PATH.is_file(),
+                    "enabled_by_default": True,
+                    "alpha": mavs_baseline.correction_alpha,
+                    "prior": mavs_baseline.prior_count,
+                    "token_types": len(mavs_baseline.tokens),
+                },
                 "inference_path": (
-                    "llama-tq Q4_K_M, text+image mtmd, one Forward + one VJP; "
-                    "PyTorch not imported"
+                    (
+                        "llama-tq Q4_K_M, text+image mtmd, balanced MAVS "
+                        "with token baseline, one Forward + zero VJP; "
+                        "PyTorch not imported"
+                    )
+                    if args.forward_proxy
+                    else (
+                        "llama-tq Q4_K_M, text+image mtmd, "
+                        "one Forward + one VJP; PyTorch not imported"
+                    )
                 ),
             },
             ensure_ascii=False,
@@ -147,6 +165,7 @@ def _build_runtime(args: argparse.Namespace) -> Any:
             else None
         ),
         forward_proxy=args.forward_proxy and args.backend == "gguf",
+        mavs_baseline_correction=not args.raw_mavs,
     )
 
 
@@ -261,6 +280,11 @@ def _add_gguf_paths(parser: argparse.ArgumentParser) -> None:
             "Use balanced forward-only Attention-Value Saliency "
             "without a backward pass."
         ),
+    )
+    parser.add_argument(
+        "--raw-mavs",
+        action="store_true",
+        help="Disable the token baseline correction for Forward MAVS.",
     )
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--threads", type=int, default=8)

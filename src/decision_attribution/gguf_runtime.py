@@ -17,6 +17,11 @@ from pathlib import Path
 from typing import Any
 
 from .gguf_protocol import Protocol
+from .mavs import (
+    DEFAULT_BASELINE_PATH,
+    apply_mavs_baseline,
+    load_mavs_baseline,
+)
 from .result import AttributionResult
 
 
@@ -321,6 +326,8 @@ class GGUFDeciderRuntime:
         image_max_tokens: int = 256,
         grad_layer: int | None = None,
         forward_proxy: bool = False,
+        mavs_baseline: Path | None = DEFAULT_BASELINE_PATH,
+        mavs_baseline_correction: bool = True,
     ) -> None:
         self.protocol = Protocol(
             tokenizer_path=tokenizer,
@@ -343,6 +350,11 @@ class GGUFDeciderRuntime:
         self.mmproj = mmproj
         self.grad_layer = grad_layer
         self.forward_proxy = forward_proxy
+        self.mavs_baseline = (
+            load_mavs_baseline(mavs_baseline)
+            if forward_proxy and mavs_baseline_correction and mavs_baseline
+            else None
+        )
 
     def explain(
         self,
@@ -411,7 +423,24 @@ class GGUFDeciderRuntime:
             native_request_ms = (time.perf_counter() - native_started) * 1000
         assert encoded is not None
         logits = [float(value) for value in response["logits"]]
-        importances = [float(value) for value in response["importances"]]
+        raw_importances = [float(value) for value in response["importances"]]
+        importances = raw_importances
+        baseline_diagnostics: dict[str, Any] | None = None
+        if self.forward_proxy and self.mavs_baseline is not None:
+            corrected = apply_mavs_baseline(
+                encoded.input_ids,
+                raw_importances,
+                self.mavs_baseline,
+            )
+            importances = list(corrected.importances)
+            baseline_diagnostics = {
+                "enabled": True,
+                "method": "one_sided_state_relative_token_baseline",
+                "alpha": self.mavs_baseline.correction_alpha,
+                "prior": self.mavs_baseline.prior_count,
+                "matched_tokens": corrected.matched_tokens,
+                "mean_multiplier": corrected.mean_multiplier,
+            }
         temperature = encoded.temperature
         maximum = max(logits)
         exponents = [math.exp((logit - maximum) / temperature) for logit in logits]
@@ -434,7 +463,9 @@ class GGUFDeciderRuntime:
         return AttributionResult(
             state=state,
             method=(
-                "gguf-forward-balanced-multilayer-attention-value-saliency"
+                ("gguf-forward-balanced-baseline-multilayer-attention-value-saliency")
+                if self.forward_proxy and self.mavs_baseline is not None
+                else "gguf-forward-balanced-multilayer-attention-value-saliency"
                 if self.forward_proxy
                 else (
                     f"gguf-centered-active-readout-energy-shallow-{self.grad_layer}"
@@ -462,7 +493,9 @@ class GGUFDeciderRuntime:
             logits=logits,
             probabilities=probabilities,
             importance_metric=(
-                "forward_balanced_multilayer_attention_value_saliency"
+                ("forward_balanced_baseline_multilayer_attention_value_saliency")
+                if self.forward_proxy and self.mavs_baseline is not None
+                else "forward_balanced_multilayer_attention_value_saliency"
                 if self.forward_proxy
                 else (
                     f"shallow_layer_{self.grad_layer}_gradient_times_input"
@@ -499,6 +532,7 @@ class GGUFDeciderRuntime:
                 "gradient_sink_layer": self.grad_layer,
                 "approximate": approximate,
                 "forward_proxy": self.forward_proxy,
+                "mavs_baseline_correction": baseline_diagnostics,
             },
             latency_ms=latency_ms,
             stage_latency_ms={
