@@ -24,6 +24,13 @@ from .mavs import (
 )
 from .result import AttributionResult
 
+FORWARD_MAVS_METHODS = (
+    "balanced",
+    "attn_value",
+    "centered",
+    "centered_embedding",
+)
+
 
 class NativeRuntimeError(RuntimeError):
     pass
@@ -44,6 +51,7 @@ class NativeAttributionProcess:
         image_max_tokens: int,
         grad_layer: int | None,
         forward_proxy: bool,
+        forward_method: str = "balanced",
     ) -> None:
         if not executable.is_file():
             raise FileNotFoundError(
@@ -53,6 +61,8 @@ class NativeAttributionProcess:
             raise FileNotFoundError(f"GGUF model not found: {model}")
         if mmproj is not None and not mmproj.is_file():
             raise FileNotFoundError(f"Vision Projector not found: {mmproj}")
+        if forward_method not in FORWARD_MAVS_METHODS:
+            raise ValueError(f"unknown Forward MAVS method: {forward_method}")
         self.executable = executable
         self.model = model
         self.max_length = max_length
@@ -62,6 +72,7 @@ class NativeAttributionProcess:
         self.image_max_tokens = image_max_tokens
         self.grad_layer = grad_layer
         self.forward_proxy = forward_proxy
+        self.forward_method = forward_method
         self._lock = threading.Lock()
         self._ready = threading.Event()
         self._stderr_lines: deque[str] = deque(maxlen=200)
@@ -109,6 +120,7 @@ class NativeAttributionProcess:
             environment["LLAMA_ATTRIBUTION_GRAD_LAYER"] = str(self.grad_layer)
         if self.forward_proxy:
             environment["LLAMA_ATTRIBUTION_FORWARD_PROXY"] = "1"
+            environment["LLAMA_ATTRIBUTION_PROXY_COMPONENT"] = self.forward_method
         self._process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -326,6 +338,7 @@ class GGUFDeciderRuntime:
         image_max_tokens: int = 256,
         grad_layer: int | None = None,
         forward_proxy: bool = False,
+        forward_method: str = "balanced",
         mavs_baseline: Path | None = DEFAULT_BASELINE_PATH,
         mavs_baseline_correction: bool = True,
     ) -> None:
@@ -335,6 +348,9 @@ class GGUFDeciderRuntime:
             special_tokens_path=special_tokens,
         )
         self.max_length = max_length
+        if forward_method not in FORWARD_MAVS_METHODS:
+            raise ValueError(f"unknown Forward MAVS method: {forward_method}")
+        self.forward_method = forward_method
         self._baseline_device_vram_mb = _device_vram_used_mb()
         self.native = NativeAttributionProcess(
             executable=executable,
@@ -346,13 +362,17 @@ class GGUFDeciderRuntime:
             image_max_tokens=image_max_tokens,
             grad_layer=grad_layer,
             forward_proxy=forward_proxy,
+            forward_method=forward_method,
         )
         self.mmproj = mmproj
         self.grad_layer = grad_layer
         self.forward_proxy = forward_proxy
         self.mavs_baseline = (
             load_mavs_baseline(mavs_baseline)
-            if forward_proxy and mavs_baseline_correction and mavs_baseline
+            if forward_proxy
+            and forward_method == "balanced"
+            and mavs_baseline_correction
+            and mavs_baseline
             else None
         )
 
@@ -460,12 +480,17 @@ class GGUFDeciderRuntime:
                 "nvidia-smi current device allocation minus idle baseline"
             )
         approximate = self.grad_layer is not None or self.forward_proxy
+        forward_method_label = {
+            "balanced": "balanced",
+            "attn_value": "attention-value",
+            "centered": "centered-value",
+            "centered_embedding": "centered-value-embedding",
+        }[self.forward_method]
+        baseline_suffix = "baseline-" if self.mavs_baseline is not None else ""
         return AttributionResult(
             state=state,
             method=(
-                ("gguf-forward-balanced-baseline-multilayer-attention-value-saliency")
-                if self.forward_proxy and self.mavs_baseline is not None
-                else "gguf-forward-balanced-multilayer-attention-value-saliency"
+                f"gguf-forward-{baseline_suffix}{forward_method_label}-saliency"
                 if self.forward_proxy
                 else (
                     f"gguf-centered-active-readout-energy-shallow-{self.grad_layer}"
@@ -493,9 +518,8 @@ class GGUFDeciderRuntime:
             logits=logits,
             probabilities=probabilities,
             importance_metric=(
-                ("forward_balanced_baseline_multilayer_attention_value_saliency")
-                if self.forward_proxy and self.mavs_baseline is not None
-                else "forward_balanced_multilayer_attention_value_saliency"
+                f"forward_{baseline_suffix.replace('-', '_')}"
+                f"{self.forward_method}_saliency"
                 if self.forward_proxy
                 else (
                     f"shallow_layer_{self.grad_layer}_gradient_times_input"
@@ -532,6 +556,7 @@ class GGUFDeciderRuntime:
                 "gradient_sink_layer": self.grad_layer,
                 "approximate": approximate,
                 "forward_proxy": self.forward_proxy,
+                "forward_method": self.forward_proxy and self.forward_method,
                 "mavs_baseline_correction": baseline_diagnostics,
             },
             latency_ms=latency_ms,

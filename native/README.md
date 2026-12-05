@@ -70,9 +70,19 @@ fusion is `attention^0.53 * value^0.47`. No Backward graph is built or
 executed.
 
 `LLAMA_ATTRIBUTION_PROXY_COMPONENT=attention`, `value`, or `balanced` selects
-the diagnostic component; `balanced` is the default. No punctuation, symbol,
-stop-token, or other lexical filtering is performed. This mode is an
-ultra-fast information-routing proxy, not a causal Gradient attribution.
+the diagnostic component; `attn_value`, `centered`, and
+`centered_embedding` provide the Forward-only comparison modes. `balanced` is
+the default. The centered mode computes the exact derivative norm of each
+marker-query attention output with respect to its logits:
+
+```text
+O_h = sum_j A_hj V_hj
+S_i = sqrt(mean_h(A_hi^2 * ||V_hi - O_h||^2))
+```
+
+No punctuation, symbol, stop-token, or other lexical filtering is performed.
+This mode is an ultra-fast information-routing proxy, not a causal Gradient
+attribution.
 
 ## Direct test
 

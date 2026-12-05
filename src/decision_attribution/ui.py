@@ -35,11 +35,17 @@ DEFAULT_SPECIAL_TOKENS = (
 DEFAULT_CHECKPOINT = PATHS.checkpoint
 QUESTION_TYPES = ["noul", "choice", "score"]
 GRADIENT_MODE_CHOICES = [
-    ("Ultra fast — Balanced MAVS + baseline (~1.1x)", -2),
+    ("Ultra fast — Forward MAVS (~1.1x)", -2),
     ("Fast — Layer 28", 28),
     ("Recommended — Layer 24", 24),
     ("Balanced — Layer 16", 16),
     ("Exact — Full VJP", -1),
+]
+FORWARD_METHOD_CHOICES = [
+    ("Balanced + Token baseline", "balanced"),
+    ("Attention × Value norm", "attn_value"),
+    ("Centered Value: A × ||V−O||", "centered"),
+    ("Centered + Embedding norm", "centered_embedding"),
 ]
 
 
@@ -61,6 +67,7 @@ class AppState:
         image_max_tokens: int = DEFAULT_IMAGE_MAX_TOKENS,
         grad_layer: int | None = DEFAULT_GRAD_LAYER,
         forward_proxy: bool = False,
+        forward_method: str = "balanced",
         mavs_baseline_correction: bool = True,
     ) -> None:
         self.backend = backend
@@ -77,6 +84,7 @@ class AppState:
         self.image_max_tokens = image_max_tokens
         self.grad_layer = grad_layer
         self.forward_proxy = forward_proxy
+        self.forward_method = forward_method
         self.mavs_baseline_correction = mavs_baseline_correction
         self.runtime: Any = None
         self._runtime_lock = threading.RLock()
@@ -105,6 +113,7 @@ class AppState:
                         image_max_tokens=self.image_max_tokens,
                         grad_layer=self.grad_layer,
                         forward_proxy=self.forward_proxy,
+                        forward_method=self.forward_method,
                         mavs_baseline_correction=self.mavs_baseline_correction,
                     )
             return self.runtime
@@ -151,6 +160,18 @@ class AppState:
                 if callable(close):
                     close()
             self.mavs_baseline_correction = enabled
+
+    def set_forward_method(self, method: str) -> None:
+        with self._runtime_lock:
+            if self.forward_method == method:
+                return
+            runtime = self.runtime
+            self.runtime = None
+            if runtime is not None:
+                close = getattr(runtime, "close", None)
+                if callable(close):
+                    close()
+            self.forward_method = method
 
 
 def _option_descriptions(rows: Any) -> list[str]:
@@ -264,12 +285,14 @@ def build_demo(state: AppState) -> gr.Blocks:
         option_rows: Any,
         image_files: Any,
         gradient_mode: int,
+        forward_method: str,
         mavs_baseline_correction: bool,
     ) -> tuple[Any, ...]:
         try:
             if state.backend != "gguf" and gradient_mode != -1:
                 raise ValueError("軽量VJPとForward AVSはGGUFバックエンド専用です")
             use_forward_proxy = gradient_mode == -2
+            state.set_forward_method(forward_method)
             state.set_mavs_baseline_correction(mavs_baseline_correction)
             state.set_attribution_mode(
                 gradient_mode if gradient_mode >= 0 else None,
@@ -441,13 +464,22 @@ def build_demo(state: AppState) -> gr.Blocks:
                         ),
                         label="Attribution speed / fidelity",
                         info=(
-                            "Ultra fast Balanced MAVS: Backwardなし。"
+                            "Ultra fast Forward MAVS: Backwardなし。"
                             "Layer 24: 通常利用。"
                             " Full VJP: 従来の全層計算"
                         ),
                     )
+                    forward_method = gr.Radio(
+                        FORWARD_METHOD_CHOICES,
+                        value=state.forward_method,
+                        label="Forward MAVS score",
+                        info=(
+                            "超軽量モード専用。CenteredはMarker Queryの"
+                            "Attention出力Oに対してValue差を計算します。"
+                        ),
+                    )
                     baseline_correction = gr.Checkbox(
-                        label="Token baseline correction",
+                        label="Token baseline correction (Balanced only)",
                         value=state.mavs_baseline_correction,
                         info=(
                             "Backwardなしで、恒常的に高いTokenの相対MAVSだけを減衰。"
@@ -529,6 +561,7 @@ def build_demo(state: AppState) -> gr.Blocks:
                 option_rows,
                 image_files,
                 gradient_mode,
+                forward_method,
                 baseline_correction,
             ],
             outputs=[
@@ -614,6 +647,11 @@ def main() -> int:
     parser.add_argument("--n-gpu-layers", type=int, default=99)
     parser.add_argument("--grad-layer", type=int, default=DEFAULT_GRAD_LAYER)
     parser.add_argument("--forward-proxy", action="store_true")
+    parser.add_argument(
+        "--forward-method",
+        choices=[value for _, value in FORWARD_METHOD_CHOICES],
+        default="balanced",
+    )
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument(
@@ -645,6 +683,7 @@ def main() -> int:
             else None
         ),
         forward_proxy=args.forward_proxy and args.backend == "gguf",
+        forward_method=args.forward_method,
     )
     build_demo(state).launch(
         server_name=args.host,

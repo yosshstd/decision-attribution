@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__version__ = "11.3.0"
+__version__ = "11.4.0"
 
 __all__ = [
     "DEFAULT_METRIC",

@@ -16,7 +16,8 @@ def test_gradio_interface_builds_without_loading_model() -> None:
     assert "Display scope" in labels
     assert "Question type" in labels
     assert "Attribution speed / fidelity" in labels
-    assert "Token baseline correction" in labels
+    assert "Forward MAVS score" in labels
+    assert "Token baseline correction (Balanced only)" in labels
     assert "選択肢・評価段階" in labels
     assert "Images" in labels
     assert "画像の根拠" in labels
@@ -65,4 +66,13 @@ def test_mavs_baseline_correction_can_be_disabled() -> None:
     state.set_mavs_baseline_correction(False)
 
     assert state.mavs_baseline_correction is False
+    assert state.runtime is None
+
+
+def test_forward_mavs_method_can_be_selected() -> None:
+    state = AppState(Path("/nonexistent"), max_length=2048)
+
+    state.set_forward_method("centered")
+
+    assert state.forward_method == "centered"
     assert state.runtime is None

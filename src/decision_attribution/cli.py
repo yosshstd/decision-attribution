@@ -10,7 +10,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
-from .gguf_runtime import GGUFDeciderRuntime
+from .gguf_runtime import FORWARD_MAVS_METHODS, GGUFDeciderRuntime
 from .mavs import DEFAULT_BASELINE_PATH, load_mavs_baseline
 from .paths import get_paths
 from .result import AttributionResult
@@ -101,6 +101,7 @@ def _status(args: argparse.Namespace) -> int:
                 "image_max_tokens": args.image_max_tokens,
                 "grad_layer": args.grad_layer,
                 "forward_proxy": args.forward_proxy,
+                "forward_mavs_methods": list(FORWARD_MAVS_METHODS),
                 "forward_mavs_baseline": {
                     "file": str(DEFAULT_BASELINE_PATH),
                     "file_exists": DEFAULT_BASELINE_PATH.is_file(),
@@ -165,6 +166,7 @@ def _build_runtime(args: argparse.Namespace) -> Any:
             else None
         ),
         forward_proxy=args.forward_proxy and args.backend == "gguf",
+        forward_method=args.forward_method,
         mavs_baseline_correction=not args.raw_mavs,
     )
 
@@ -279,6 +281,15 @@ def _add_gguf_paths(parser: argparse.ArgumentParser) -> None:
         help=(
             "Use balanced forward-only Attention-Value Saliency "
             "without a backward pass."
+        ),
+    )
+    parser.add_argument(
+        "--forward-method",
+        choices=FORWARD_MAVS_METHODS,
+        default="balanced",
+        help=(
+            "Forward-only MAVS score: balanced, attention-value, or "
+            "centered-value variants."
         ),
     )
     parser.add_argument(

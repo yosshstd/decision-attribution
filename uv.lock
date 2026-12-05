@@ -299,7 +299,7 @@ nvtx = [
 
 [[package]]
 name = "decision-attribution"
-version = "11.3.0"
+version = "11.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "gradio" },

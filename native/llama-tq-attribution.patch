@@ -24,10 +24,10 @@ index 0000000..2f38ee8
 +target_compile_features(${TARGET} PRIVATE cxx_std_17)
 diff --git a/examples/attribution/attribution.cpp b/examples/attribution/attribution.cpp
 new file mode 100644
-index 0000000..18fced8
+index 0000000..ad45cfc
 --- /dev/null
 +++ b/examples/attribution/attribution.cpp
-@@ -0,0 +1,659 @@
+@@ -0,0 +1,592 @@
 +#include "ggml-backend.h"
 +#include "ggml.h"
 +#include "llama.h"
@@ -144,44 +144,11 @@ index 0000000..18fced8
 +           req.marker >= 0 && req.marker < (int32_t) req.tokens.size();
 +}
 +
-+struct profile_timings {
-+    double image_load_ms = 0.0;
-+    double tokenize_ms = 0.0;
-+    double vision_encode_ms = 0.0;
-+    double flat_setup_ms = 0.0;
-+    double context_create_ms = 0.0;
-+    double attribution_eval_ms = 0.0;
-+    llama_attribution_timings attribution = {};
-+};
-+
-+static void print_profile_timings(const profile_timings & timings) {
-+    const auto & inner = timings.attribution;
-+    std::cout << ",\"timings\":{"
-+              << "\"image_load_ms\":" << timings.image_load_ms
-+              << ",\"tokenize_ms\":" << timings.tokenize_ms
-+              << ",\"vision_encode_ms\":" << timings.vision_encode_ms
-+              << ",\"flat_setup_ms\":" << timings.flat_setup_ms
-+              << ",\"context_create_ms\":" << timings.context_create_ms
-+              << ",\"attribution_eval_ms\":" << timings.attribution_eval_ms
-+              << ",\"readout_rows_ms\":" << inner.readout_rows_ms
-+              << ",\"embedding_materialize_ms\":" << inner.embedding_materialize_ms
-+              << ",\"memory_init_ms\":" << inner.memory_init_ms
-+              << ",\"forward_graph_ms\":" << inner.forward_graph_ms
-+              << ",\"backward_graph_ms\":" << inner.backward_graph_ms
-+              << ",\"scheduler_alloc_ms\":" << inner.scheduler_alloc_ms
-+              << ",\"input_stage_ms\":" << inner.input_stage_ms
-+              << ",\"compute_ms\":" << inner.compute_ms
-+              << ",\"readback_ms\":" << inner.readback_ms
-+              << ",\"attribution_total_ms\":" << inner.total_ms
-+              << '}';
-+}
-+
 +static void print_json(
 +        const std::vector<float> & logits,
 +        const std::vector<float> & importances,
 +        float loss,
-+        double elapsed_ms,
-+        const profile_timings & timings) {
++        double elapsed_ms) {
 +    std::cout << std::setprecision(9) << "{\"logits\":[";
 +    for (size_t i = 0; i < logits.size(); ++i) {
 +        if (i) std::cout << ',';
@@ -192,9 +159,7 @@ index 0000000..18fced8
 +        if (i) std::cout << ',';
 +        std::cout << importances[i];
 +    }
-+    std::cout << "],\"loss\":" << loss << ",\"elapsed_ms\":" << elapsed_ms;
-+    print_profile_timings(timings);
-+    std::cout << "}\n";
++    std::cout << "],\"loss\":" << loss << ",\"elapsed_ms\":" << elapsed_ms << "}\n";
 +}
 +
 +static void print_media_json(
@@ -206,8 +171,7 @@ index 0000000..18fced8
 +        const std::vector<float> & logits,
 +        const std::vector<float> & importances,
 +        float loss,
-+        double elapsed_ms,
-+        const profile_timings & timings) {
++        double elapsed_ms) {
 +    std::cout << std::setprecision(9) << "{\"token_ids\":[";
 +    for (size_t i = 0; i < tokens.size(); ++i) {
 +        if (i) std::cout << ',';
@@ -243,9 +207,7 @@ index 0000000..18fced8
 +        if (i) std::cout << ',';
 +        std::cout << importances[i];
 +    }
-+    std::cout << "],\"loss\":" << loss << ",\"elapsed_ms\":" << elapsed_ms;
-+    print_profile_timings(timings);
-+    std::cout << "}\n";
++    std::cout << "],\"loss\":" << loss << ",\"elapsed_ms\":" << elapsed_ms << "}\n";
 +}
 +
 +static void usage(const char * argv0) {
@@ -413,8 +375,7 @@ index 0000000..18fced8
 +        load_ms, max_length, ngl);
 +
 +    llama_context * ctx = nullptr;
-+    auto ensure_context = [&](size_t n_tokens, double & context_create_ms) -> bool {
-+        const int64_t context_start = ggml_time_us();
++    auto ensure_context = [&](size_t n_tokens) -> bool {
 +        if (n_tokens > max_length) {
 +            std::fprintf(stderr, "request has %zu tokens, over %u\n", n_tokens, max_length);
 +            return false;
@@ -445,7 +406,6 @@ index 0000000..18fced8
 +            std::fprintf(stderr, "Failed to create context for %u tokens\n", capacity);
 +            return false;
 +        }
-+        context_create_ms = (ggml_time_us() - context_start) / 1000.0;
 +        return true;
 +    };
 +
@@ -455,8 +415,6 @@ index 0000000..18fced8
 +            return 1;
 +        }
 +        const int64_t start = ggml_time_us();
-+        profile_timings timings;
-+        const int64_t image_load_start = ggml_time_us();
 +        mtmd::bitmaps bitmaps;
 +        for (const auto & path : req.images) {
 +            bitmaps.entries.emplace_back(
@@ -466,7 +424,6 @@ index 0000000..18fced8
 +                return 1;
 +            }
 +        }
-+        timings.image_load_ms = (ggml_time_us() - image_load_start) / 1000.0;
 +        auto bitmap_pointers = bitmaps.c_ptr();
 +        mtmd::input_chunks chunks(mtmd_input_chunks_init());
 +        mtmd_input_text input = {
@@ -475,14 +432,12 @@ index 0000000..18fced8
 +            /*.add_special   =*/ false,
 +            /*.parse_special =*/ true,
 +        };
-+        const int64_t tokenize_start = ggml_time_us();
 +        const int32_t tokenize_result = mtmd_tokenize(
 +            vision,
 +            chunks.ptr.get(),
 +            &input,
 +            bitmap_pointers.data(),
 +            bitmap_pointers.size());
-+        timings.tokenize_ms = (ggml_time_us() - tokenize_start) / 1000.0;
 +        if (tokenize_result != 0) {
 +            std::fprintf(stderr, "mtmd_tokenize failed rc=%d\n", tokenize_result);
 +            return 1;
@@ -515,7 +470,6 @@ index 0000000..18fced8
 +        std::vector<int32_t> image_ny;
 +        llama_pos n_past = 0;
 +
-+        const int64_t flat_setup_start = ggml_time_us();
 +        for (size_t index = 0; index < chunks.size(); ++index) {
 +            const mtmd_input_chunk * chunk = chunks[index];
 +            const auto type = mtmd_input_chunk_get_type(chunk);
@@ -534,13 +488,10 @@ index 0000000..18fced8
 +                    ++n_past;
 +                }
 +            } else if (type == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
-+                const int64_t vision_start = ggml_time_us();
 +                if (mtmd_encode_chunk(vision, chunk) != 0) {
 +                    std::fprintf(stderr, "Vision encoding failed\n");
 +                    return 1;
 +                }
-+                timings.vision_encode_ms +=
-+                    (ggml_time_us() - vision_start) / 1000.0;
 +                const auto image = mtmd_input_chunk_get_tokens_image(chunk);
 +                const size_t count = mtmd_image_tokens_get_n_tokens(image);
 +                const int32_t image_start = (int32_t) flat_tokens.size();
@@ -577,22 +528,18 @@ index 0000000..18fced8
 +                return 1;
 +            }
 +        }
-+        timings.flat_setup_ms =
-+            (ggml_time_us() - flat_setup_start) / 1000.0
-+            - timings.vision_encode_ms;
 +
 +        if (flat_tokens.empty() || flat_tokens.back() != marker_token) {
 +            std::fprintf(stderr, "Protocol marker is not the final token\n");
 +            return 1;
 +        }
-+        if (!ensure_context(flat_tokens.size(), timings.context_create_ms)) {
++        if (!ensure_context(flat_tokens.size())) {
 +            return 1;
 +        }
 +        const int32_t marker = (int32_t) flat_tokens.size() - 1;
 +        std::vector<float> logits(req.rows.size());
 +        std::vector<float> importances(flat_tokens.size());
 +        float loss = 0.0f;
-+        const int64_t attribution_start = ggml_time_us();
 +        const int32_t rc = llama_attribution_eval_media(
 +            ctx,
 +            flat_tokens.data(), (int32_t) flat_tokens.size(),
@@ -603,13 +550,10 @@ index 0000000..18fced8
 +            marker,
 +            req.rows.data(), (int32_t) req.rows.size(),
 +            logits.data(), importances.data(), &loss);
-+        timings.attribution_eval_ms =
-+            (ggml_time_us() - attribution_start) / 1000.0;
 +        if (rc != 0) {
 +            std::fprintf(stderr, "attribution_eval_media failed rc=%d\n", rc);
 +            return 1;
 +        }
-+        llama_attribution_get_last_timings(ctx, &timings.attribution);
 +        print_media_json(
 +            flat_tokens,
 +            image_starts,
@@ -619,8 +563,7 @@ index 0000000..18fced8
 +            logits,
 +            importances,
 +            loss,
-+            (ggml_time_us() - start) / 1000.0,
-+            timings);
++            (ggml_time_us() - start) / 1000.0);
 +        return 0;
 +    };
 +
@@ -628,34 +571,24 @@ index 0000000..18fced8
 +        if (req.image) {
 +            return run_media(req);
 +        }
-+        profile_timings timings;
-+        const int64_t start = ggml_time_us();
-+        if (!ensure_context(req.tokens.size(), timings.context_create_ms)) {
++        if (!ensure_context(req.tokens.size())) {
 +            return 1;
 +        }
 +        std::vector<float> logits(req.rows.size());
 +        std::vector<float> importances(req.tokens.size());
 +        float loss = 0.0f;
++        const int64_t start = ggml_time_us();
 +        const int32_t rc = llama_attribution_eval(
 +            ctx,
 +            req.tokens.data(), (int32_t) req.tokens.size(),
 +            req.marker,
 +            req.rows.data(), (int32_t) req.rows.size(),
 +            logits.data(), importances.data(), &loss);
-+        timings.attribution_eval_ms =
-+            (ggml_time_us() - start) / 1000.0
-+            - timings.context_create_ms;
 +        if (rc != 0) {
 +            std::fprintf(stderr, "attribution_eval failed rc=%d\n", rc);
 +            return 1;
 +        }
-+        llama_attribution_get_last_timings(ctx, &timings.attribution);
-+        print_json(
-+            logits,
-+            importances,
-+            loss,
-+            (ggml_time_us() - start) / 1000.0,
-+            timings);
++        print_json(logits, importances, loss, (ggml_time_us() - start) / 1000.0);
 +        return 0;
 +    };
 +
@@ -755,7 +688,7 @@ index cbe361e..a23dab7 100644
      // n_threads is the number of threads used for generation (single token)
      // n_threads_batch is the number of threads used for prompt and batch processing (multiple tokens)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 4cea1c8..9b4913e 100644
+index 4cea1c8..44f68b4 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -167,6 +167,7 @@ llama_context::llama_context(
@@ -774,7 +707,7 @@ index 4cea1c8..9b4913e 100644
      memory_update(false);
  
      llama_memory_context_ptr mctx;
-@@ -3712,6 +3714,743 @@ std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> llama_context:
+@@ -3712,6 +3714,781 @@ std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> llama_context:
  // training
  //
  
@@ -1144,11 +1077,10 @@ index 4cea1c8..9b4913e 100644
 +            (size_t) n_readout_rows * sizeof(float));
 +
 +        std::vector<double> score((size_t) n_tokens, 0.0);
-+        // Balanced MAVS keeps routing and Value magnitude separate. Normalizing
-+        // their combination directly lets a large attention weight and a large
-+        // Value norm amplify each other, which over-emphasizes short tokens.
 +        std::vector<double> attention_score((size_t) n_tokens, 0.0);
 +        std::vector<double> value_score((size_t) n_tokens, 0.0);
++        std::vector<double> attn_value_score((size_t) n_tokens, 0.0);
++        std::vector<double> centered_score((size_t) n_tokens, 0.0);
 +        std::vector<double> weights((size_t) n_tokens);
 +        double total_layer_weight = 0.0;
 +
@@ -1198,6 +1130,8 @@ index 4cea1c8..9b4913e 100644
 +            std::vector<double> layer_score((size_t) n_tokens, 0.0);
 +            std::vector<double> layer_attention((size_t) n_tokens, 0.0);
 +            std::vector<double> layer_value((size_t) n_tokens, 0.0);
++            std::vector<double> layer_attn_value((size_t) n_tokens, 0.0);
++            std::vector<double> layer_centered_sq((size_t) n_tokens, 0.0);
 +
 +            for (int64_t qh = 0; qh < n_q_heads; ++qh) {
 +                const int64_t kvh = qh / (n_q_heads / n_kv_heads);
@@ -1222,17 +1156,31 @@ index 4cea1c8..9b4913e 100644
 +                    weights[i] = std::exp(weights[i] - max_logit);
 +                    denominator += weights[i];
 +                }
++                std::vector<double> centered_output((size_t) q_dim, 0.0);
++                for (int32_t i = 0; i < n_tokens; ++i) {
++                    const double attention = weights[i] / denominator;
++                    for (int64_t d = 0; d < q_dim; ++d) {
++                        centered_output[d] += attention * v_values[
++                            (size_t) i * v_dim +
++                            (size_t) vh * q_dim + d];
++                    }
++                }
 +                for (int32_t i = 0; i < n_tokens; ++i) {
 +                    double value_energy = 0.0;
++                    double centered_energy = 0.0;
 +                    for (int64_t d = 0; d < q_dim; ++d) {
 +                        const double value = v_values[
 +                            (size_t) i * v_dim +
 +                            (size_t) vh * q_dim + d];
 +                        value_energy += value * value;
++                        const double centered = value - centered_output[d];
++                        centered_energy += centered * centered;
 +                    }
 +                    const double attention = weights[i] / denominator;
 +                    layer_attention[i] += attention;
 +                    layer_value[i] += std::sqrt(value_energy);
++                    layer_attn_value[i] += attention * std::sqrt(value_energy);
++                    layer_centered_sq[i] += attention * attention * centered_energy;
 +                    if (proxy_component == "attention") {
 +                        layer_score[i] += attention;
 +                    } else if (proxy_component == "value") {
@@ -1246,16 +1194,24 @@ index 4cea1c8..9b4913e 100644
 +            double layer_mean = 0.0;
 +            double attention_mean = 0.0;
 +            double value_mean = 0.0;
++            double attn_value_mean = 0.0;
++            double centered_mean = 0.0;
 +            for (double value : layer_score) {
 +                layer_mean += value;
 +            }
 +            for (int32_t i = 0; i < n_tokens; ++i) {
 +                attention_mean += layer_attention[i];
 +                value_mean += layer_value[i];
++                attn_value_mean += layer_attn_value[i] / n_q_heads;
++                layer_centered_sq[i] = std::sqrt(
++                    layer_centered_sq[i] / n_q_heads);
++                centered_mean += layer_centered_sq[i];
 +            }
 +            layer_mean = layer_mean / n_tokens + 1e-12;
 +            attention_mean = attention_mean / n_tokens + 1e-12;
 +            value_mean = value_mean / n_tokens + 1e-12;
++            attn_value_mean = attn_value_mean / n_tokens + 1e-12;
++            centered_mean = centered_mean / n_tokens + 1e-12;
 +            const double recency_weight = std::pow(
 +                0.5, (double) (proxy_layers.size() - layer_index - 1));
 +            for (int32_t i = 0; i < n_tokens; ++i) {
@@ -1265,6 +1221,10 @@ index 4cea1c8..9b4913e 100644
 +                    (layer_attention[i] / attention_mean) / n_q_heads;
 +                value_score[i] += recency_weight *
 +                    (layer_value[i] / value_mean) / n_q_heads;
++                attn_value_score[i] += recency_weight *
++                    (layer_attn_value[i] / n_q_heads) / attn_value_mean;
++                centered_score[i] += recency_weight *
++                    (layer_centered_sq[i] / centered_mean);
 +            }
 +            total_layer_weight += recency_weight;
 +        }
@@ -1279,8 +1239,6 @@ index 4cea1c8..9b4913e 100644
 +            embedding_norm[i] = std::sqrt(embedding_energy);
 +        }
 +        if (proxy_component == "balanced") {
-+            // Every token takes this activation-only path. In particular, no
-+            // punctuation, symbol, stop-token, or vocabulary filtering occurs.
 +            double attention_min = INFINITY;
 +            double attention_max = -INFINITY;
 +            double value_min = INFINITY;
@@ -1314,6 +1272,19 @@ index 4cea1c8..9b4913e 100644
 +                    score[i] = attention_score[i];
 +                } else if (proxy_component == "value") {
 +                    score[i] = value_score[i];
++                } else if (proxy_component == "attn_value") {
++                    importance_out[i] = (float) (
++                        attn_value_score[i] / total_layer_weight);
++                    continue;
++                } else if (proxy_component == "centered_embedding") {
++                    importance_out[i] = (float) (
++                        centered_score[i] / total_layer_weight *
++                        embedding_norm[i]);
++                    continue;
++                } else if (proxy_component == "centered") {
++                    importance_out[i] = (float) (
++                        centered_score[i] / total_layer_weight);
++                    continue;
 +                }
 +                importance_out[i] = (float) (
 +                    score[i] / total_layer_weight * embedding_norm[i]);
@@ -1518,7 +1489,7 @@ index 4cea1c8..9b4913e 100644
  static void llama_set_param(struct ggml_tensor * tensor, llama_opt_param_filter param_filter, void * userdata) {
      if (!tensor || tensor->type != GGML_TYPE_F32) {
          return;
-@@ -4799,6 +5538,79 @@ int32_t llama_decode(
+@@ -4799,6 +5576,79 @@ int32_t llama_decode(
      return ret;
  }
  
@@ -1732,38 +1703,6 @@ index 93fbde8..a9f9262 100644
      ggml_tensor * t_embd_pooled = nullptr;
      ggml_tensor * t_h_pre_norm  = nullptr; // [n_embd, n_outputs] hidden state before final output norm
  
-diff --git a/src/models/delta-net-base.cpp b/src/models/delta-net-base.cpp
-index e547f09..0f9c495 100644
---- a/src/models/delta-net-base.cpp
-+++ b/src/models/delta-net-base.cpp
-@@ -522,6 +522,10 @@ ggml_tensor * llm_build_delta_net_base::build_conv_state(
-                          conv_input->nb[2], (conv_input->ne[0] - conv_states->ne[0]) * ggml_element_size(conv_input));
-         cb(last_conv_states, "last_conv_states", il);
- 
-+        if (cparams.attribution) {
-+            return conv_input;
-+        }
-+
-         ggml_tensor * state_update_target =
-             ggml_view_2d(ctx0, conv_states_all, (conv_kernel_size - 1) * conv_channels, n_seqs, conv_states_all->nb[1],
-                          kv_head * (conv_kernel_size - 1) * conv_channels * ggml_element_size(conv_states_all));
-@@ -587,10 +591,12 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
-         cb(output, "attn_output", il);
-         cb(new_state, "new_state", il);
- 
--        ggml_build_forward_expand(gf,
--                ggml_cpy(ctx0, new_state,
--                    ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs, ssm_states_all->nb[1],
--                        kv_head * hparams.n_embd_s() * ggml_element_size(ssm_states_all))));
-+        if (!cparams.attribution) {
-+            ggml_build_forward_expand(gf,
-+                    ggml_cpy(ctx0, new_state,
-+                        ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs, ssm_states_all->nb[1],
-+                            kv_head * hparams.n_embd_s() * ggml_element_size(ssm_states_all))));
-+        }
- 
-         return output;
-     }
 diff --git a/src/models/qwen35.cpp b/src/models/qwen35.cpp
 index 40af29f..bbc6904 100644
 --- a/src/models/qwen35.cpp
