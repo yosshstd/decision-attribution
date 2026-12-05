@@ -62,9 +62,10 @@ It is approximate because lower transformer layers are no longer traversed
 by the Gradient. The selected layer is reported as
 `gradient_sink_layer` by the Python runtime.
 
-With `LLAMA_ATTRIBUTION_FORWARD_PROXY=1`, the runtime retains the final Full
-Attention `Q`, `K`, and `V` tensors and computes each token's marker-attention
-weight multiplied by its Value norm. No Backward graph is built or executed.
+With `LLAMA_ATTRIBUTION_FORWARD_PROXY=1`, the runtime retains `Q`, `K`, and `V`
+from the last four Full Attention layers. For each layer it computes each
+token's marker-attention weight multiplied by its Value norm, then combines
+the layers with recency weighting. No Backward graph is built or executed.
 This mode is intended for ultra-fast topical triage; it is not a causal
 Gradient attribution.
 

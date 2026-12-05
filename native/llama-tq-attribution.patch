@@ -755,7 +755,7 @@ index cbe361e..a23dab7 100644
      // n_threads is the number of threads used for generation (single token)
      // n_threads_batch is the number of threads used for prompt and batch processing (multiple tokens)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 4cea1c8..a9e6bcd 100644
+index 4cea1c8..02fb39c 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -167,6 +167,7 @@ llama_context::llama_context(
@@ -774,7 +774,7 @@ index 4cea1c8..a9e6bcd 100644
      memory_update(false);
  
      llama_memory_context_ptr mctx;
-@@ -3712,6 +3714,626 @@ std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> llama_context:
+@@ -3712,6 +3714,672 @@ std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> llama_context:
  // training
  //
  
@@ -981,28 +981,48 @@ index 4cea1c8..a9e6bcd 100644
 +        return -11;
 +    }
 +    ggml_tensor * grad_target = res->t_attribution_embd;
-+    ggml_tensor * proxy_q = nullptr;
-+    ggml_tensor * proxy_k = nullptr;
-+    ggml_tensor * proxy_v = nullptr;
++    struct proxy_qkv {
++        ggml_tensor * q;
++        ggml_tensor * k;
++        ggml_tensor * v;
++    };
++    std::vector<proxy_qkv> proxy_layers;
 +    if (forward_proxy) {
++        std::vector<int> full_attention_layers;
++        for (int il = 0; il < (int) hparams.n_layer; ++il) {
++            if (!hparams.is_recurrent(il)) {
++                full_attention_layers.push_back(il);
++            }
++        }
++        if (full_attention_layers.size() > 4) {
++            full_attention_layers.erase(
++                full_attention_layers.begin(),
++                full_attention_layers.end() - 4);
++        }
 +        char tensor_name[64];
-+        const int32_t last_layer = (int32_t) hparams.n_layer - 1;
-+        std::snprintf(tensor_name, sizeof(tensor_name), "Qcur-%d", last_layer);
-+        proxy_q = ggml_graph_get_tensor(gf, tensor_name);
-+        std::snprintf(tensor_name, sizeof(tensor_name), "Kcur-%d", last_layer);
-+        proxy_k = ggml_graph_get_tensor(gf, tensor_name);
-+        std::snprintf(tensor_name, sizeof(tensor_name), "Vcur-%d", last_layer);
-+        proxy_v = ggml_graph_get_tensor(gf, tensor_name);
-+        if (!proxy_q || !proxy_k || !proxy_v ||
-+                proxy_q->type != GGML_TYPE_F32 ||
-+                proxy_k->type != GGML_TYPE_F32 ||
-+                proxy_v->type != GGML_TYPE_F32) {
++        for (int il : full_attention_layers) {
++            std::snprintf(tensor_name, sizeof(tensor_name), "Qcur-%d", il);
++            ggml_tensor * q = ggml_graph_get_tensor(gf, tensor_name);
++            std::snprintf(tensor_name, sizeof(tensor_name), "Kcur-%d", il);
++            ggml_tensor * k = ggml_graph_get_tensor(gf, tensor_name);
++            std::snprintf(tensor_name, sizeof(tensor_name), "Vcur-%d", il);
++            ggml_tensor * v = ggml_graph_get_tensor(gf, tensor_name);
++            if (!q || !k || !v ||
++                    q->type != GGML_TYPE_F32 ||
++                    k->type != GGML_TYPE_F32 ||
++                    v->type != GGML_TYPE_F32) {
++                restore_params();
++                return -25;
++            }
++            ggml_set_output(q);
++            ggml_set_output(k);
++            ggml_set_output(v);
++            proxy_layers.push_back({q, k, v});
++        }
++        if (proxy_layers.empty()) {
 +            restore_params();
 +            return -25;
 +        }
-+        ggml_set_output(proxy_q);
-+        ggml_set_output(proxy_k);
-+        ggml_set_output(proxy_v);
 +    }
 +    {
 +        ggml_tensor * active_output = ggml_new_tensor_2d(
@@ -1110,16 +1130,7 @@ index 4cea1c8..a9e6bcd 100644
 +        const int64_t readback_start_us = ggml_time_us();
 +        ggml_backend_t logits_backend =
 +            ggml_backend_sched_get_tensor_backend(sched.get(), res->t_attribution_logits);
-+        ggml_backend_t q_backend =
-+            ggml_backend_sched_get_tensor_backend(sched.get(), proxy_q);
-+        ggml_backend_t k_backend =
-+            ggml_backend_sched_get_tensor_backend(sched.get(), proxy_k);
-+        ggml_backend_t v_backend =
-+            ggml_backend_sched_get_tensor_backend(sched.get(), proxy_v);
-+        if (!logits_backend || !q_backend || !k_backend || !v_backend ||
-+                proxy_q->ne[2] != n_tokens ||
-+                proxy_k->ne[1] != n_tokens ||
-+                proxy_v->ne[1] != n_tokens) {
++        if (!logits_backend) {
 +            restore_params();
 +            return -17;
 +        }
@@ -1129,68 +1140,103 @@ index 4cea1c8..a9e6bcd 100644
 +            0,
 +            (size_t) n_readout_rows * sizeof(float));
 +
-+        std::vector<float> q_values((size_t) ggml_nelements(proxy_q));
-+        std::vector<float> k_values((size_t) ggml_nelements(proxy_k));
-+        std::vector<float> v_values((size_t) ggml_nelements(proxy_v));
-+        ggml_backend_tensor_get(proxy_q, q_values.data(), 0, q_values.size() * sizeof(float));
-+        ggml_backend_tensor_get(proxy_k, k_values.data(), 0, k_values.size() * sizeof(float));
-+        ggml_backend_tensor_get(proxy_v, v_values.data(), 0, v_values.size() * sizeof(float));
-+
-+        const int64_t q_dim = proxy_q->ne[0];
-+        const int64_t k_dim = proxy_k->ne[0];
-+        const int64_t v_dim = proxy_v->ne[0];
-+        const int64_t n_q_heads = proxy_q->ne[1];
-+        const int64_t kv_width = proxy_k->ne[0];
-+        const int64_t v_width = proxy_v->ne[0];
-+        if (kv_width % q_dim != 0 || v_width % q_dim != 0) {
-+            restore_params();
-+            return -18;
-+        }
-+        const int64_t n_kv_heads = kv_width / q_dim;
-+        const int64_t n_v_heads = v_width / q_dim;
-+        if (n_kv_heads <= 0 || n_v_heads <= 0 ||
-+                n_q_heads % n_kv_heads != 0 || n_q_heads % n_v_heads != 0) {
-+            restore_params();
-+            return -18;
-+        }
-+        const double attention_scale = 1.0 / std::sqrt((double) q_dim);
 +        std::vector<double> score((size_t) n_tokens, 0.0);
 +        std::vector<double> weights((size_t) n_tokens);
++        double total_layer_weight = 0.0;
 +
-+        for (int64_t qh = 0; qh < n_q_heads; ++qh) {
-+            const int64_t kvh = qh / (n_q_heads / n_kv_heads);
-+            const int64_t vh = qh / (n_q_heads / n_v_heads);
-+            double max_logit = -INFINITY;
-+            for (int32_t i = 0; i < n_tokens; ++i) {
-+                double dot = 0.0;
-+                for (int64_t d = 0; d < q_dim && d < k_dim; ++d) {
-+                    const double q = q_values[
-+                        (size_t) qh * q_dim +
-+                        (size_t) attribution_marker * q_dim * n_q_heads + d];
-+                    const double k = k_values[
-+                        (size_t) i * k_dim +
-+                        (size_t) kvh * q_dim + d];
-+                    dot += q * k;
++        for (size_t layer_index = 0; layer_index < proxy_layers.size(); ++layer_index) {
++            const proxy_qkv & tensors = proxy_layers[layer_index];
++            ggml_backend_t q_backend =
++                ggml_backend_sched_get_tensor_backend(sched.get(), tensors.q);
++            ggml_backend_t k_backend =
++                ggml_backend_sched_get_tensor_backend(sched.get(), tensors.k);
++            ggml_backend_t v_backend =
++                ggml_backend_sched_get_tensor_backend(sched.get(), tensors.v);
++            if (!q_backend || !k_backend || !v_backend ||
++                    tensors.q->ne[2] != n_tokens ||
++                    tensors.k->ne[1] != n_tokens ||
++                    tensors.v->ne[1] != n_tokens) {
++                restore_params();
++                return -18;
++            }
++            std::vector<float> q_values((size_t) ggml_nelements(tensors.q));
++            std::vector<float> k_values((size_t) ggml_nelements(tensors.k));
++            std::vector<float> v_values((size_t) ggml_nelements(tensors.v));
++            ggml_backend_tensor_get(
++                tensors.q, q_values.data(), 0, q_values.size() * sizeof(float));
++            ggml_backend_tensor_get(
++                tensors.k, k_values.data(), 0, k_values.size() * sizeof(float));
++            ggml_backend_tensor_get(
++                tensors.v, v_values.data(), 0, v_values.size() * sizeof(float));
++
++            const int64_t q_dim = tensors.q->ne[0];
++            const int64_t k_dim = tensors.k->ne[0];
++            const int64_t v_dim = tensors.v->ne[0];
++            const int64_t n_q_heads = tensors.q->ne[1];
++            const int64_t kv_width = tensors.k->ne[0];
++            const int64_t v_width = tensors.v->ne[0];
++            if (kv_width % q_dim != 0 || v_width % q_dim != 0) {
++                restore_params();
++                return -18;
++            }
++            const int64_t n_kv_heads = kv_width / q_dim;
++            const int64_t n_v_heads = v_width / q_dim;
++            if (n_kv_heads <= 0 || n_v_heads <= 0 ||
++                    n_q_heads % n_kv_heads != 0 || n_q_heads % n_v_heads != 0) {
++                restore_params();
++                return -18;
++            }
++            const double attention_scale = 1.0 / std::sqrt((double) q_dim);
++            std::vector<double> layer_score((size_t) n_tokens, 0.0);
++
++            for (int64_t qh = 0; qh < n_q_heads; ++qh) {
++                const int64_t kvh = qh / (n_q_heads / n_kv_heads);
++                const int64_t vh = qh / (n_q_heads / n_v_heads);
++                double max_logit = -INFINITY;
++                for (int32_t i = 0; i < n_tokens; ++i) {
++                    double dot = 0.0;
++                    for (int64_t d = 0; d < q_dim && d < k_dim; ++d) {
++                        const double q = q_values[
++                            (size_t) qh * q_dim +
++                            (size_t) attribution_marker * q_dim * n_q_heads + d];
++                        const double k = k_values[
++                            (size_t) i * k_dim +
++                            (size_t) kvh * q_dim + d];
++                        dot += q * k;
++                    }
++                    weights[i] = dot * attention_scale;
++                    max_logit = std::max(max_logit, weights[i]);
 +                }
-+                weights[i] = dot * attention_scale;
-+                max_logit = std::max(max_logit, weights[i]);
-+            }
-+            double denominator = 0.0;
-+            for (int32_t i = 0; i < n_tokens; ++i) {
-+                weights[i] = std::exp(weights[i] - max_logit);
-+                denominator += weights[i];
-+            }
-+            for (int32_t i = 0; i < n_tokens; ++i) {
-+                double value_energy = 0.0;
-+                for (int64_t d = 0; d < q_dim; ++d) {
-+                    const double value = v_values[
-+                        (size_t) i * v_dim +
-+                        (size_t) vh * q_dim + d];
-+                    value_energy += value * value;
++                double denominator = 0.0;
++                for (int32_t i = 0; i < n_tokens; ++i) {
++                    weights[i] = std::exp(weights[i] - max_logit);
++                    denominator += weights[i];
 +                }
-+                score[i] +=
-+                    weights[i] / denominator * std::sqrt(value_energy);
++                for (int32_t i = 0; i < n_tokens; ++i) {
++                    double value_energy = 0.0;
++                    for (int64_t d = 0; d < q_dim; ++d) {
++                        const double value = v_values[
++                            (size_t) i * v_dim +
++                            (size_t) vh * q_dim + d];
++                        value_energy += value * value;
++                    }
++                    layer_score[i] +=
++                        weights[i] / denominator * std::sqrt(value_energy);
++                }
 +            }
++
++            double layer_mean = 0.0;
++            for (double value : layer_score) {
++                layer_mean += value;
++            }
++            layer_mean = layer_mean / n_tokens + 1e-12;
++            const double recency_weight = std::pow(
++                0.5, (double) (proxy_layers.size() - layer_index - 1));
++            for (int32_t i = 0; i < n_tokens; ++i) {
++                score[i] += recency_weight *
++                    (layer_score[i] / layer_mean) / n_q_heads;
++            }
++            total_layer_weight += recency_weight;
 +        }
 +
 +        for (int32_t i = 0; i < n_tokens; ++i) {
@@ -1200,7 +1246,7 @@ index 4cea1c8..a9e6bcd 100644
 +                embedding_energy += embedding * embedding;
 +            }
 +            importance_out[i] = (float) (
-+                score[i] / n_q_heads * std::sqrt(embedding_energy));
++                score[i] / total_layer_weight * std::sqrt(embedding_energy));
 +        }
 +
 +        if (loss_out) {
@@ -1401,7 +1447,7 @@ index 4cea1c8..a9e6bcd 100644
  static void llama_set_param(struct ggml_tensor * tensor, llama_opt_param_filter param_filter, void * userdata) {
      if (!tensor || tensor->type != GGML_TYPE_F32) {
          return;
-@@ -4799,6 +5421,79 @@ int32_t llama_decode(
+@@ -4799,6 +5467,79 @@ int32_t llama_decode(
      return ret;
  }
  

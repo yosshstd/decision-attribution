@@ -44,7 +44,7 @@ R_i = ||g_i ⊙ e_i||_2
 - 乱数投影なし
 - 追加学習なし
 - 既定: Layer 24までのShallow VJP、`--grad-layer -1`: EmbeddingまでのFull VJP
-- `--forward-proxy`: Backward 0回のAttention–Value Saliency
+- `--forward-proxy`: Backward 0回のMulti-layer Attention–Value Saliency
 - 出力は入力トークンごとの非負スカラー
 
 Shallow VJPではLayer 24のトークン位置Gradient `g_i^24` に元Embeddingを
@@ -390,14 +390,17 @@ Layer 24は「読めば意味が分かる主要語」を上位に出しやすい
 文法関係、否定、長文の因果関係では下位層の情報が失われます。通常の
 可視化はLayer 24、根拠監査はFull VJPという使い分けを推奨します。
 
-### Forward-only AVS（Ultra fast）
+### Forward-only MAVS（Ultra fast）
 
-`--forward-proxy` は、最終Full AttentionのMarker Queryから各Token Keyへの
-Attention重みと、対応するValueベクトル強度を1回のForward内で集計します。
+`--forward-proxy` は、最後の4 Full Attention層について、Marker Queryから
+各Token KeyへのAttention重みと、対応するValueベクトル強度を1回のForward内で
+集計します。新しい層ほど大きい重みを与えます。
 BackwardとVJPは0回です。
 
 ```text
-AVS_i = mean_h( attention(marker, i, h) * ||value(i, h)||_2 )
+MAVS_i = Σ_l 2^(l-L) mean_h(
+    attention_l(marker, i, h) * ||value_l(i, h)||_2
+)
 ```
 
 Token Embeddingノルムでスケールし、句読点などの極端な短トークンを抑えます。
@@ -409,14 +412,15 @@ Forward-only近似です。
 | Mode | Total | GPU compute | VJP | Ordinary inference比 |
 |---|---:|---:|---:|---:|
 | Ordinary inference | 56.7 ms | 29.8 ms | 0 | 1.00x |
-| **Forward-only AVS** | **57.6 ms** | **30.0 ms** | **0** | **1.016x** |
+| **Forward-only MAVS** | **63.1 ms** | **29.7 ms** | **0** | **1.112x** |
 | Layer 28 Shallow VJP | 155.9 ms | 94.9 ms | 1 | 2.75x |
 | Layer 24 Shallow VJP | 168.4 ms | 109.0 ms | 1 | 2.97x |
 | Full VJP | 287.5 ms | 219.9 ms | 1 | 5.07x |
 
-10ケースでは判断確率が通常推論・Full VJPと完全一致しました。意味語AUCは
-AVS `0.626`、Layer 24 `0.718`、Full `0.759`です。AVSは高速な一次確認向けで、
-最終的な根拠監査にはLayer 24またはFull VJPを使用してください。
+10ケースでは判断確率が通常推論・Full VJPと完全一致しました。10ケース平均は
+MAVS `76.0 ms`、通常推論`68.6 ms`で`1.109x`です。意味語AUCはMAVS `0.757`、
+Layer 24 `0.718`、Full `0.759`です。MAVSはLayer 24より高速かつ本研究の
+10ケース監査では意味語順位も良好ですが、因果的なGradientではありません。
 
 Noul の実行例:
 
