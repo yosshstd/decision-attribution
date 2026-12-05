@@ -755,7 +755,7 @@ index cbe361e..a23dab7 100644
      // n_threads is the number of threads used for generation (single token)
      // n_threads_batch is the number of threads used for prompt and batch processing (multiple tokens)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 4cea1c8..02fb39c 100644
+index 4cea1c8..9b4913e 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -167,6 +167,7 @@ llama_context::llama_context(
@@ -774,7 +774,7 @@ index 4cea1c8..02fb39c 100644
      memory_update(false);
  
      llama_memory_context_ptr mctx;
-@@ -3712,6 +3714,672 @@ std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> llama_context:
+@@ -3712,6 +3714,743 @@ std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> llama_context:
  // training
  //
  
@@ -798,6 +798,9 @@ index 4cea1c8..02fb39c 100644
 +    attribution_last_timings = {};
 +    const bool forward_proxy =
 +        getenv("LLAMA_ATTRIBUTION_FORWARD_PROXY") != nullptr;
++    const char * proxy_component_env = getenv("LLAMA_ATTRIBUTION_PROXY_COMPONENT");
++    const std::string proxy_component =
++        proxy_component_env ? proxy_component_env : "balanced";
 +    auto elapsed_ms = [](int64_t start_us) {
 +        return (float) ((ggml_time_us() - start_us) / 1000.0);
 +    };
@@ -1141,6 +1144,11 @@ index 4cea1c8..02fb39c 100644
 +            (size_t) n_readout_rows * sizeof(float));
 +
 +        std::vector<double> score((size_t) n_tokens, 0.0);
++        // Balanced MAVS keeps routing and Value magnitude separate. Normalizing
++        // their combination directly lets a large attention weight and a large
++        // Value norm amplify each other, which over-emphasizes short tokens.
++        std::vector<double> attention_score((size_t) n_tokens, 0.0);
++        std::vector<double> value_score((size_t) n_tokens, 0.0);
 +        std::vector<double> weights((size_t) n_tokens);
 +        double total_layer_weight = 0.0;
 +
@@ -1188,6 +1196,8 @@ index 4cea1c8..02fb39c 100644
 +            }
 +            const double attention_scale = 1.0 / std::sqrt((double) q_dim);
 +            std::vector<double> layer_score((size_t) n_tokens, 0.0);
++            std::vector<double> layer_attention((size_t) n_tokens, 0.0);
++            std::vector<double> layer_value((size_t) n_tokens, 0.0);
 +
 +            for (int64_t qh = 0; qh < n_q_heads; ++qh) {
 +                const int64_t kvh = qh / (n_q_heads / n_kv_heads);
@@ -1220,33 +1230,94 @@ index 4cea1c8..02fb39c 100644
 +                            (size_t) vh * q_dim + d];
 +                        value_energy += value * value;
 +                    }
-+                    layer_score[i] +=
-+                        weights[i] / denominator * std::sqrt(value_energy);
++                    const double attention = weights[i] / denominator;
++                    layer_attention[i] += attention;
++                    layer_value[i] += std::sqrt(value_energy);
++                    if (proxy_component == "attention") {
++                        layer_score[i] += attention;
++                    } else if (proxy_component == "value") {
++                        layer_score[i] += std::sqrt(value_energy);
++                    } else {
++                        layer_score[i] += attention * std::sqrt(value_energy);
++                    }
 +                }
 +            }
 +
 +            double layer_mean = 0.0;
++            double attention_mean = 0.0;
++            double value_mean = 0.0;
 +            for (double value : layer_score) {
 +                layer_mean += value;
 +            }
++            for (int32_t i = 0; i < n_tokens; ++i) {
++                attention_mean += layer_attention[i];
++                value_mean += layer_value[i];
++            }
 +            layer_mean = layer_mean / n_tokens + 1e-12;
++            attention_mean = attention_mean / n_tokens + 1e-12;
++            value_mean = value_mean / n_tokens + 1e-12;
 +            const double recency_weight = std::pow(
 +                0.5, (double) (proxy_layers.size() - layer_index - 1));
 +            for (int32_t i = 0; i < n_tokens; ++i) {
 +                score[i] += recency_weight *
 +                    (layer_score[i] / layer_mean) / n_q_heads;
++                attention_score[i] += recency_weight *
++                    (layer_attention[i] / attention_mean) / n_q_heads;
++                value_score[i] += recency_weight *
++                    (layer_value[i] / value_mean) / n_q_heads;
 +            }
 +            total_layer_weight += recency_weight;
 +        }
 +
++        std::vector<double> embedding_norm((size_t) n_tokens, 0.0);
 +        for (int32_t i = 0; i < n_tokens; ++i) {
 +            double embedding_energy = 0.0;
 +            for (int64_t d = 0; d < n_embd; ++d) {
 +                const double embedding = embeddings[(size_t) i * n_embd + d];
 +                embedding_energy += embedding * embedding;
 +            }
-+            importance_out[i] = (float) (
-+                score[i] / total_layer_weight * std::sqrt(embedding_energy));
++            embedding_norm[i] = std::sqrt(embedding_energy);
++        }
++        if (proxy_component == "balanced") {
++            // Every token takes this activation-only path. In particular, no
++            // punctuation, symbol, stop-token, or vocabulary filtering occurs.
++            double attention_min = INFINITY;
++            double attention_max = -INFINITY;
++            double value_min = INFINITY;
++            double value_max = -INFINITY;
++            for (int32_t i = 0; i < n_tokens; ++i) {
++                attention_score[i] = attention_score[i] / total_layer_weight *
++                    embedding_norm[i];
++                value_score[i] = value_score[i] / total_layer_weight *
++                    embedding_norm[i];
++                attention_min = std::min(attention_min, attention_score[i]);
++                attention_max = std::max(attention_max, attention_score[i]);
++                value_min = std::min(value_min, value_score[i]);
++                value_max = std::max(value_max, value_score[i]);
++            }
++            const double attention_span = attention_max - attention_min;
++            const double value_span = value_max - value_min;
++            for (int32_t i = 0; i < n_tokens; ++i) {
++                const double a = attention_span > 0.0
++                    ? (attention_score[i] - attention_min) / attention_span
++                    : 0.0;
++                const double v = value_span > 0.0
++                    ? (value_score[i] - value_min) / value_span
++                    : 0.0;
++                importance_out[i] = (float) (
++                    std::pow(std::max(a, 1e-12), 0.53) *
++                    std::pow(std::max(v, 1e-12), 0.47));
++            }
++        } else {
++            for (int32_t i = 0; i < n_tokens; ++i) {
++                if (proxy_component == "attention") {
++                    score[i] = attention_score[i];
++                } else if (proxy_component == "value") {
++                    score[i] = value_score[i];
++                }
++                importance_out[i] = (float) (
++                    score[i] / total_layer_weight * embedding_norm[i]);
++            }
 +        }
 +
 +        if (loss_out) {
@@ -1447,7 +1518,7 @@ index 4cea1c8..02fb39c 100644
  static void llama_set_param(struct ggml_tensor * tensor, llama_opt_param_filter param_filter, void * userdata) {
      if (!tensor || tensor->type != GGML_TYPE_F32) {
          return;
-@@ -4799,6 +5467,79 @@ int32_t llama_decode(
+@@ -4799,6 +5538,79 @@ int32_t llama_decode(
      return ret;
  }
  

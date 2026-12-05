@@ -35,7 +35,7 @@ DEFAULT_SPECIAL_TOKENS = (
 DEFAULT_CHECKPOINT = PATHS.checkpoint
 QUESTION_TYPES = ["noul", "choice", "score"]
 GRADIENT_MODE_CHOICES = [
-    ("Ultra fast — Forward MAVS (~1.1x)", -2),
+    ("Ultra fast — Balanced Forward MAVS (~1.1x)", -2),
     ("Fast — Layer 28", 28),
     ("Recommended — Layer 24", 24),
     ("Balanced — Layer 16", 16),
@@ -424,7 +424,8 @@ def build_demo(state: AppState) -> gr.Blocks:
                         ),
                         label="Attribution speed / fidelity",
                         info=(
-                            "Ultra fast MAVS: Backwardなし。Layer 24: 通常利用。"
+                            "Ultra fast Balanced MAVS: Backwardなし。"
+                            "Layer 24: 通常利用。"
                             " Full VJP: 従来の全層計算"
                         ),
                     )

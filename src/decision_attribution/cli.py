@@ -257,7 +257,10 @@ def _add_gguf_paths(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--forward-proxy",
         action="store_true",
-        help="Use forward-only Attention-Value Saliency without a backward pass.",
+        help=(
+            "Use balanced forward-only Attention-Value Saliency "
+            "without a backward pass."
+        ),
     )
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--threads", type=int, default=8)

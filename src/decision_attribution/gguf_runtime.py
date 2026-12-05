@@ -434,7 +434,7 @@ class GGUFDeciderRuntime:
         return AttributionResult(
             state=state,
             method=(
-                "gguf-forward-multilayer-attention-value-saliency"
+                "gguf-forward-balanced-multilayer-attention-value-saliency"
                 if self.forward_proxy
                 else (
                     f"gguf-centered-active-readout-energy-shallow-{self.grad_layer}"
@@ -462,7 +462,7 @@ class GGUFDeciderRuntime:
             logits=logits,
             probabilities=probabilities,
             importance_metric=(
-                "forward_multilayer_attention_value_saliency"
+                "forward_balanced_multilayer_attention_value_saliency"
                 if self.forward_proxy
                 else (
                     f"shallow_layer_{self.grad_layer}_gradient_times_input"

@@ -9,7 +9,7 @@ The GGUF path extends the pinned llama-tq fork
 - centered squared readout energy as a ggml loss;
 - a single `ggml_build_backward_expand()` graph;
 - optional Shallow VJP that stops Backward at an intermediate transformer layer;
-- optional Forward-only Attention-Value Saliency without a Backward graph;
+- optional Balanced Forward-only Attention-Value Saliency without a Backward graph;
 - an Embedding Gradient readback API;
 - the `llama-attribution` CLI and persistent stdio mode.
 
@@ -63,11 +63,16 @@ by the Gradient. The selected layer is reported as
 `gradient_sink_layer` by the Python runtime.
 
 With `LLAMA_ATTRIBUTION_FORWARD_PROXY=1`, the runtime retains `Q`, `K`, and `V`
-from the last four Full Attention layers. For each layer it computes each
-token's marker-attention weight multiplied by its Value norm, then combines
-the layers with recency weighting. No Backward graph is built or executed.
-This mode is intended for ultra-fast topical triage; it is not a causal
-Gradient attribution.
+from the last four Full Attention layers. It aggregates marker attention and
+Value norms independently with recency weighting, scales both by the input
+embedding norm, and combines their min-max-normalized values. The default
+fusion is `attention^0.53 * value^0.47`. No Backward graph is built or
+executed.
+
+`LLAMA_ATTRIBUTION_PROXY_COMPONENT=attention`, `value`, or `balanced` selects
+the diagnostic component; `balanced` is the default. No punctuation, symbol,
+stop-token, or other lexical filtering is performed. This mode is an
+ultra-fast information-routing proxy, not a causal Gradient attribution.
 
 ## Direct test
 

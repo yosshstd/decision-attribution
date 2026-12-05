@@ -12,9 +12,9 @@ example-image terms are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTIC
 **Forward 1 回 + VJP 1 回**で算出します。既定ではBackwardをLayer 24で
 止める軽量近似を使い、`--grad-layer -1` で入力Embeddingまでの全層VJPへ
 切り替えられます。`--forward-proxy` ではBackwardを完全に省略する
-Forward-only AVSを使用できます。
+Balanced MAVSを使用できます。
 
-Version `11.1.1` の既定バックエンドは
+Version `11.2.0` の既定バックエンドは
 `fxoz/pplx-decider-flash-v1.3-GGUF` の Q4_K_M です。推論経路は
 llama-tq の C++ 実装で、PyTorch と Transformers を import しません。
 画像入力では、同じリポジトリのF16 Vision Projectorをmtmd経由で読み込みます。
@@ -44,7 +44,7 @@ R_i = ||g_i ⊙ e_i||_2
 - 乱数投影なし
 - 追加学習なし
 - 既定: Layer 24までのShallow VJP、`--grad-layer -1`: EmbeddingまでのFull VJP
-- `--forward-proxy`: Backward 0回のMulti-layer Attention–Value Saliency
+- `--forward-proxy`: Backward 0回のBalanced Multi-layer Attention-Value Saliency
 - 出力は入力トークンごとの非負スカラー
 
 Shallow VJPではLayer 24のトークン位置Gradient `g_i^24` に元Embeddingを
@@ -243,7 +243,7 @@ uv run decision-attribution-ui
 既定では Q4_K_M CUDA Runtime を初回推論時に起動します。
 UI は次の表示と操作を提供します。
 
-- Ultra fast Forward-only AVS
+- Ultra fast Balanced Forward MAVS
 - 軽量VJPモード（Layer 28 / 24 / 16、Full VJP）。既定はLayer 24
 - Noul / Choice / Score
 - 選択肢は1行に1項目を入力し、A/B/Cを自動採番
@@ -390,37 +390,49 @@ Layer 24は「読めば意味が分かる主要語」を上位に出しやすい
 文法関係、否定、長文の因果関係では下位層の情報が失われます。通常の
 可視化はLayer 24、根拠監査はFull VJPという使い分けを推奨します。
 
-### Forward-only MAVS（Ultra fast）
+### Balanced MAVS（Ultra fast）
 
 `--forward-proxy` は、最後の4 Full Attention層について、Marker Queryから
 各Token KeyへのAttention重みと、対応するValueベクトル強度を1回のForward内で
-集計します。新しい層ほど大きい重みを与えます。
+別々に集計します。新しい層ほど大きい重みを与えます。
 BackwardとVJPは0回です。
 
 ```text
-MAVS_i = Σ_l 2^(l-L) mean_h(
-    attention_l(marker, i, h) * ||value_l(i, h)||_2
-)
+routing_i = Σ_l 2^(l-L) mean_h attention_l(marker, i, h)
+content_i = Σ_l 2^(l-L) mean_h ||value_l(i, h)||_2
+
+a_i = minmax(routing_i × ||input_embedding_i||_2)
+c_i = minmax(content_i × ||input_embedding_i||_2)
+
+MAVS_i = a_i^0.53 × c_i^0.47
 ```
 
-Token Embeddingノルムでスケールし、句読点などの極端な短トークンを抑えます。
+元MAVSは層ごとに`attention × value_norm`を掛けてから合成していたため、
+Attentionの偏りとValueの大きさが同じTokenで増幅されていました。診断では
+句読点がState重要度の`30.6%`を占め、10例中9例でTop-1になっていました。
+Balanced MAVSは両成分を独立に正規化してから合成し、一方の極端な値が全体を
+支配しないようにします。Tokenの種類や文字を判定する処理はありません。
 これは因果的なGradientではなく、最終層でDecision Markerへ伝達された情報量の
 Forward-only近似です。
+
+詳細な診断値、数式、限界は [docs/MAVS.md](docs/MAVS.md) にまとめています。
 
 同一入力、ウォームアップ後5回平均:
 
 | Mode | Total | GPU compute | VJP | Ordinary inference比 |
 |---|---:|---:|---:|---:|
 | Ordinary inference | 56.7 ms | 29.8 ms | 0 | 1.00x |
-| **Forward-only MAVS** | **63.1 ms** | **29.7 ms** | **0** | **1.112x** |
+| **Balanced Forward MAVS** | **62.7 ms** | **29.9 ms** | **0** | **1.105x** |
 | Layer 28 Shallow VJP | 155.9 ms | 94.9 ms | 1 | 2.75x |
 | Layer 24 Shallow VJP | 168.4 ms | 109.0 ms | 1 | 2.97x |
 | Full VJP | 287.5 ms | 219.9 ms | 1 | 5.07x |
 
 10ケースでは判断確率が通常推論・Full VJPと完全一致しました。10ケース平均は
-MAVS `76.0 ms`、通常推論`68.6 ms`で`1.109x`です。意味語AUCはMAVS `0.757`、
-Layer 24 `0.718`、Full `0.759`です。MAVSはLayer 24より高速かつ本研究の
-10ケース監査では意味語順位も良好ですが、因果的なGradientではありません。
+MAVS `76.9 ms`、通常推論`68.6 ms`で`1.122x`です。意味語AUCはMAVS `0.736`、
+Layer 24 `0.718`、Full `0.759`です。Attention支配をValue内容量で再均衡させることで、
+Top-5の意味語precisionは`0.64`、句読点寄与率は`30.6%`から`21.5%`へ、
+句読点がTop-1になるケースは`9/10`から`4/10`へ低下しました。句読点・記号・
+ストップトークンを明示的に除外する処理は使用していません。
 
 Noul の実行例:
 
