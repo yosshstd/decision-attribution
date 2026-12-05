@@ -11,7 +11,8 @@ example-image terms are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTIC
 `<|fim_suffix|>` について、判断ベクトルへ寄与した入力トークンを
 **Forward 1 回 + VJP 1 回**で算出します。既定ではBackwardをLayer 24で
 止める軽量近似を使い、`--grad-layer -1` で入力Embeddingまでの全層VJPへ
-切り替えられます。
+切り替えられます。`--forward-proxy` ではBackwardを完全に省略する
+Forward-only AVSを使用できます。
 
 Version `11.1.1` の既定バックエンドは
 `fxoz/pplx-decider-flash-v1.3-GGUF` の Q4_K_M です。推論経路は
@@ -43,6 +44,7 @@ R_i = ||g_i ⊙ e_i||_2
 - 乱数投影なし
 - 追加学習なし
 - 既定: Layer 24までのShallow VJP、`--grad-layer -1`: EmbeddingまでのFull VJP
+- `--forward-proxy`: Backward 0回のAttention–Value Saliency
 - 出力は入力トークンごとの非負スカラー
 
 Shallow VJPではLayer 24のトークン位置Gradient `g_i^24` に元Embeddingを
@@ -241,6 +243,7 @@ uv run decision-attribution-ui
 既定では Q4_K_M CUDA Runtime を初回推論時に起動します。
 UI は次の表示と操作を提供します。
 
+- Ultra fast Forward-only AVS
 - 軽量VJPモード（Layer 28 / 24 / 16、Full VJP）。既定はLayer 24
 - Noul / Choice / Score
 - 選択肢は1行に1項目を入力し、A/B/Cを自動採番
@@ -386,6 +389,34 @@ Noul の一例では State 上位5語の集合は全層版と一致しました�
 Layer 24は「読めば意味が分かる主要語」を上位に出しやすい一方、英語の
 文法関係、否定、長文の因果関係では下位層の情報が失われます。通常の
 可視化はLayer 24、根拠監査はFull VJPという使い分けを推奨します。
+
+### Forward-only AVS（Ultra fast）
+
+`--forward-proxy` は、最終Full AttentionのMarker Queryから各Token Keyへの
+Attention重みと、対応するValueベクトル強度を1回のForward内で集計します。
+BackwardとVJPは0回です。
+
+```text
+AVS_i = mean_h( attention(marker, i, h) * ||value(i, h)||_2 )
+```
+
+Token Embeddingノルムでスケールし、句読点などの極端な短トークンを抑えます。
+これは因果的なGradientではなく、最終層でDecision Markerへ伝達された情報量の
+Forward-only近似です。
+
+同一入力、ウォームアップ後5回平均:
+
+| Mode | Total | GPU compute | VJP | Ordinary inference比 |
+|---|---:|---:|---:|---:|
+| Ordinary inference | 56.7 ms | 29.8 ms | 0 | 1.00x |
+| **Forward-only AVS** | **57.6 ms** | **30.0 ms** | **0** | **1.016x** |
+| Layer 28 Shallow VJP | 155.9 ms | 94.9 ms | 1 | 2.75x |
+| Layer 24 Shallow VJP | 168.4 ms | 109.0 ms | 1 | 2.97x |
+| Full VJP | 287.5 ms | 219.9 ms | 1 | 5.07x |
+
+10ケースでは判断確率が通常推論・Full VJPと完全一致しました。意味語AUCは
+AVS `0.626`、Layer 24 `0.718`、Full `0.759`です。AVSは高速な一次確認向けで、
+最終的な根拠監査にはLayer 24またはFull VJPを使用してください。
 
 Noul の実行例:
 

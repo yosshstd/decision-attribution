@@ -216,6 +216,7 @@ def run_case(runtime: GGUFDeciderRuntime, case: dict[str, Any]) -> dict[str, Any
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--grad-layer", type=int, default=24)
+    parser.add_argument("--forward-proxy", action="store_true")
     parser.add_argument(
         "--fresh-runtime-each-case",
         action="store_true",
@@ -239,6 +240,7 @@ def main() -> int:
                 max_length=2048,
                 n_gpu_layers=99,
                 grad_layer=args.grad_layer if args.grad_layer >= 0 else None,
+                forward_proxy=args.forward_proxy,
             )
             try:
                 results.append(run_case(runtime, case))
@@ -253,6 +255,7 @@ def main() -> int:
             max_length=2048,
             n_gpu_layers=99,
             grad_layer=args.grad_layer if args.grad_layer >= 0 else None,
+            forward_proxy=args.forward_proxy,
         )
         try:
             # Warm native and CUDA paths before collecting per-case latency.

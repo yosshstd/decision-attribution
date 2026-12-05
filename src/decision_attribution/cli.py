@@ -98,6 +98,7 @@ def _status(args: argparse.Namespace) -> int:
                 "n_gpu_layers": args.n_gpu_layers,
                 "image_max_tokens": args.image_max_tokens,
                 "grad_layer": args.grad_layer,
+                "forward_proxy": args.forward_proxy,
                 "inference_path": (
                     "llama-tq Q4_K_M, text+image mtmd, one Forward + one VJP; "
                     "PyTorch not imported"
@@ -139,8 +140,13 @@ def _build_runtime(args: argparse.Namespace) -> Any:
         threads=args.threads,
         image_max_tokens=args.image_max_tokens,
         grad_layer=(
-            args.grad_layer if args.backend == "gguf" and args.grad_layer >= 0 else None
+            args.grad_layer
+            if args.backend == "gguf"
+            and args.grad_layer >= 0
+            and not args.forward_proxy
+            else None
         ),
+        forward_proxy=args.forward_proxy and args.backend == "gguf",
     )
 
 
@@ -248,6 +254,11 @@ def _add_gguf_paths(parser: argparse.ArgumentParser) -> None:
             "Use -1 for the full input-embedding VJP."
         ),
     )
+    parser.add_argument(
+        "--forward-proxy",
+        action="store_true",
+        help="Use forward-only Attention-Value Saliency without a backward pass.",
+    )
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument(
@@ -265,6 +276,7 @@ def main(argv: list[str] | None = None) -> int:
     status.add_argument("--max-length", type=int, default=2048)
     status.add_argument("--n-gpu-layers", type=int, default=99)
     status.add_argument("--grad-layer", type=int, default=DEFAULT_GRAD_LAYER)
+    status.add_argument("--forward-proxy", action="store_true")
     status.add_argument(
         "--image-max-tokens",
         type=int,

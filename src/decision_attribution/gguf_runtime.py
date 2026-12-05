@@ -38,6 +38,7 @@ class NativeAttributionProcess:
         mmproj: Path | None,
         image_max_tokens: int,
         grad_layer: int | None,
+        forward_proxy: bool,
     ) -> None:
         if not executable.is_file():
             raise FileNotFoundError(
@@ -55,6 +56,7 @@ class NativeAttributionProcess:
         self.mmproj = mmproj
         self.image_max_tokens = image_max_tokens
         self.grad_layer = grad_layer
+        self.forward_proxy = forward_proxy
         self._lock = threading.Lock()
         self._ready = threading.Event()
         self._stderr_lines: deque[str] = deque(maxlen=200)
@@ -100,6 +102,8 @@ class NativeAttributionProcess:
         )
         if self.grad_layer is not None:
             environment["LLAMA_ATTRIBUTION_GRAD_LAYER"] = str(self.grad_layer)
+        if self.forward_proxy:
+            environment["LLAMA_ATTRIBUTION_FORWARD_PROXY"] = "1"
         self._process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -316,6 +320,7 @@ class GGUFDeciderRuntime:
         mmproj: Path | None = None,
         image_max_tokens: int = 256,
         grad_layer: int | None = None,
+        forward_proxy: bool = False,
     ) -> None:
         self.protocol = Protocol(
             tokenizer_path=tokenizer,
@@ -333,9 +338,11 @@ class GGUFDeciderRuntime:
             mmproj=mmproj,
             image_max_tokens=image_max_tokens,
             grad_layer=grad_layer,
+            forward_proxy=forward_proxy,
         )
         self.mmproj = mmproj
         self.grad_layer = grad_layer
+        self.forward_proxy = forward_proxy
 
     def explain(
         self,
@@ -423,13 +430,17 @@ class GGUFDeciderRuntime:
             peak_vram_source = (
                 "nvidia-smi current device allocation minus idle baseline"
             )
-        approximate = self.grad_layer is not None
+        approximate = self.grad_layer is not None or self.forward_proxy
         return AttributionResult(
             state=state,
             method=(
-                f"gguf-centered-active-readout-energy-shallow-{self.grad_layer}"
-                if approximate
-                else "gguf-centered-active-readout-energy"
+                "gguf-forward-attention-value-saliency"
+                if self.forward_proxy
+                else (
+                    f"gguf-centered-active-readout-energy-shallow-{self.grad_layer}"
+                    if self.grad_layer is not None
+                    else "gguf-centered-active-readout-energy"
+                )
             ),
             question_id=question_id,
             questions=[{"id": question_id, "question": question}],
@@ -451,9 +462,13 @@ class GGUFDeciderRuntime:
             logits=logits,
             probabilities=probabilities,
             importance_metric=(
-                f"shallow_layer_{self.grad_layer}_gradient_times_input"
-                if approximate
-                else "centered_active_readout_energy"
+                "forward_attention_value_saliency"
+                if self.forward_proxy
+                else (
+                    f"shallow_layer_{self.grad_layer}_gradient_times_input"
+                    if self.grad_layer is not None
+                    else "centered_active_readout_energy"
+                )
             ),
             importances=importances,
             diagnostics={
@@ -480,9 +495,10 @@ class GGUFDeciderRuntime:
                 "marker_index": encoded.marker_index,
                 "readout_rows_active": len(encoded.readout_rows),
                 "temperature": temperature,
-                "vjp_count": 1,
+                "vjp_count": 0 if self.forward_proxy else 1,
                 "gradient_sink_layer": self.grad_layer,
                 "approximate": approximate,
+                "forward_proxy": self.forward_proxy,
             },
             latency_ms=latency_ms,
             stage_latency_ms={
@@ -494,9 +510,10 @@ class GGUFDeciderRuntime:
             peak_vram_source=peak_vram_source,
             forward_counts={
                 "backbone_forwards": 1,
-                "vjp_count": 1,
-                "backward_passes": 1,
-                "full_backward": self.grad_layer is None,
+                "vjp_count": 0 if self.forward_proxy else 1,
+                "backward_passes": 0 if self.forward_proxy else 1,
+                "full_backward": self.grad_layer is None and not self.forward_proxy,
+                "forward_proxy": self.forward_proxy,
             },
         )
 

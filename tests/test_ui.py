@@ -15,6 +15,7 @@ def test_gradio_interface_builds_without_loading_model() -> None:
     ]
     assert "Display scope" in labels
     assert "Question type" in labels
+    assert "Attribution speed / fidelity" in labels
     assert "選択肢・評価段階" in labels
     assert "Images" in labels
     assert "画像の根拠" in labels
@@ -45,3 +46,13 @@ def test_noul_does_not_require_option_rows() -> None:
     question = _parse_question("noul", "事故ですか？", None)
 
     assert question["criteria"] == {"false": "いいえ", "true": "はい"}
+
+
+def test_forward_proxy_mode_can_be_selected_without_loading_model() -> None:
+    state = AppState(Path("/nonexistent"), max_length=2048)
+
+    state.set_attribution_mode(None, forward_proxy=True)
+
+    assert state.forward_proxy is True
+    assert state.grad_layer is None
+    assert state.runtime is None

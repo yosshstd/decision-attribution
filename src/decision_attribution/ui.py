@@ -35,6 +35,7 @@ DEFAULT_SPECIAL_TOKENS = (
 DEFAULT_CHECKPOINT = PATHS.checkpoint
 QUESTION_TYPES = ["noul", "choice", "score"]
 GRADIENT_MODE_CHOICES = [
+    ("Ultra fast — Forward AVS (~1.0x)", -2),
     ("Fast — Layer 28", 28),
     ("Recommended — Layer 24", 24),
     ("Balanced — Layer 16", 16),
@@ -59,6 +60,7 @@ class AppState:
         threads: int = 8,
         image_max_tokens: int = DEFAULT_IMAGE_MAX_TOKENS,
         grad_layer: int | None = DEFAULT_GRAD_LAYER,
+        forward_proxy: bool = False,
     ) -> None:
         self.backend = backend
         self.checkpoint = checkpoint
@@ -73,6 +75,7 @@ class AppState:
         self.threads = threads
         self.image_max_tokens = image_max_tokens
         self.grad_layer = grad_layer
+        self.forward_proxy = forward_proxy
         self.runtime: Any = None
         self._runtime_lock = threading.RLock()
 
@@ -99,6 +102,7 @@ class AppState:
                         mmproj=self.mmproj if self.mmproj.is_file() else None,
                         image_max_tokens=self.image_max_tokens,
                         grad_layer=self.grad_layer,
+                        forward_proxy=self.forward_proxy,
                     )
             return self.runtime
 
@@ -114,6 +118,24 @@ class AppState:
                 if callable(close):
                     close()
             self.grad_layer = grad_layer
+
+    def set_attribution_mode(
+        self,
+        grad_layer: int | None,
+        *,
+        forward_proxy: bool,
+    ) -> None:
+        with self._runtime_lock:
+            if self.grad_layer == grad_layer and self.forward_proxy == forward_proxy:
+                return
+            runtime = self.runtime
+            self.runtime = None
+            if runtime is not None:
+                close = getattr(runtime, "close", None)
+                if callable(close):
+                    close()
+            self.grad_layer = grad_layer
+            self.forward_proxy = forward_proxy
 
 
 def _option_descriptions(rows: Any) -> list[str]:
@@ -229,9 +251,13 @@ def build_demo(state: AppState) -> gr.Blocks:
         gradient_mode: int,
     ) -> tuple[Any, ...]:
         try:
-            if state.backend != "gguf" and gradient_mode >= 0:
-                raise ValueError("軽量VJPはGGUFバックエンドで使用してください")
-            state.set_grad_layer(gradient_mode if gradient_mode >= 0 else None)
+            if state.backend != "gguf" and gradient_mode != -1:
+                raise ValueError("軽量VJPとForward AVSはGGUFバックエンド専用です")
+            use_forward_proxy = gradient_mode == -2
+            state.set_attribution_mode(
+                gradient_mode if gradient_mode >= 0 else None,
+                forward_proxy=use_forward_proxy,
+            )
             question = _parse_question(question_type, instruction, option_rows)
             image_paths = _image_paths(image_files)
             if image_paths and state.backend != "gguf":
@@ -389,10 +415,16 @@ def build_demo(state: AppState) -> gr.Blocks:
                     )
                     gradient_mode = gr.Radio(
                         GRADIENT_MODE_CHOICES,
-                        value=state.grad_layer if state.grad_layer is not None else -1,
+                        value=(
+                            -2
+                            if state.forward_proxy
+                            else state.grad_layer
+                            if state.grad_layer is not None
+                            else -1
+                        ),
                         label="Attribution speed / fidelity",
                         info=(
-                            "Layer 24: 高速な通常利用。Layer 16: より忠実。"
+                            "Ultra fast: Backwardなし。Layer 24: 通常利用。"
                             " Full VJP: 従来の全層計算"
                         ),
                     )
@@ -554,6 +586,7 @@ def main() -> int:
     parser.add_argument("--max-length", type=int, default=DEFAULT_MAX_LENGTH)
     parser.add_argument("--n-gpu-layers", type=int, default=99)
     parser.add_argument("--grad-layer", type=int, default=DEFAULT_GRAD_LAYER)
+    parser.add_argument("--forward-proxy", action="store_true")
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument(
@@ -578,8 +611,13 @@ def main() -> int:
         threads=args.threads,
         image_max_tokens=args.image_max_tokens,
         grad_layer=(
-            args.grad_layer if args.backend == "gguf" and args.grad_layer >= 0 else None
+            args.grad_layer
+            if args.backend == "gguf"
+            and args.grad_layer >= 0
+            and not args.forward_proxy
+            else None
         ),
+        forward_proxy=args.forward_proxy and args.backend == "gguf",
     )
     build_demo(state).launch(
         server_name=args.host,

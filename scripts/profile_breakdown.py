@@ -98,6 +98,7 @@ def main() -> int:
     parser.add_argument("--image-max-tokens", type=int, default=256)
     parser.add_argument("--n-gpu-layers", type=int, default=99)
     parser.add_argument("--grad-layer", type=int, default=24)
+    parser.add_argument("--forward-proxy", action="store_true")
     parser.add_argument("--max-length", type=int, default=2048)
     parser.add_argument(
         "--output",
@@ -119,6 +120,7 @@ def main() -> int:
             image_max_tokens=args.image_max_tokens,
             mmproj=paths.mmproj if image_mode else None,
             grad_layer=args.grad_layer if args.grad_layer >= 0 else None,
+            forward_proxy=args.forward_proxy,
         )
 
     text_question = {
