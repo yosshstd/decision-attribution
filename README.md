@@ -429,6 +429,16 @@ default: k = 5, α = 5
 uv run python scripts/calibrate_mavs_baseline.py
 ```
 
+補正前後を比較する場合:
+
+```bash
+uv run decision-attribution explain --backend gguf --forward-proxy \
+  --state "本番DBを削除した。" --instructions "重大ですか？"
+
+uv run decision-attribution explain --backend gguf --forward-proxy --raw-mavs \
+  --state "本番DBを削除した。" --instructions "重大ですか？"
+```
+
 元MAVSは層ごとに`attention × value_norm`を掛けてから合成していたため、
 Attentionの偏りとValueの大きさが同じTokenで増幅されていました。診断では
 句読点がState重要度の`30.6%`を占め、10例中9例でTop-1になっていました。
